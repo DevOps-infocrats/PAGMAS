@@ -567,6 +567,7 @@ function CircleCard({ c, d, onSaved, onPreview, onDirty }: { c: OmMailCircle; d:
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [am, setAm] = useState({ name: "", email: "" });
   const [confirm, setConfirm] = useState(false);
+  const [testTo, setTestTo] = useState(""); // one address for the test mail; blank = the admin's own
   const dirty = strip(f) !== strip(c);
   const run = async (key: string, fn: () => Promise<string | void>) => {
     setBusy(key);
@@ -794,19 +795,28 @@ function CircleCard({ c, d, onSaved, onPreview, onDirty }: { c: OmMailCircle; d:
         >
           {busy === "preview" ? <Loader2 className="animate-spin" /> : <Eye />} Preview
         </Button>
+        <Input
+          className="h-9 w-60"
+          type="email"
+          placeholder="Test to (blank = your own e-mail)"
+          aria-label="Send the test mail to"
+          value={testTo}
+          onChange={(e) => setTestTo(e.target.value)}
+        />
         <Button
           variant="outline"
           disabled={!!busy || !d.smtpConfigured}
           onClick={() =>
             run("test", async () => {
-              const r = await adminApi.sendOmTestMail(c.circleId);
+              if (testTo.trim() && !EMAIL_RE.test(testTo.trim())) throw new Error(`'${testTo.trim()}' is not an e-mail address`);
+              const r = await adminApi.sendOmTestMail(c.circleId, testTo);
               if (!r.ok) throw new Error(r.message ?? "Test mail failed");
               onSaved();
-              return `Test mail sent to ${r.to} (only to you).`;
+              return `Test mail sent to ${r.to} only.`;
             })
           }
         >
-          {busy === "test" ? <Loader2 className="animate-spin" /> : <MailCheck />} Send test mail to me
+          {busy === "test" ? <Loader2 className="animate-spin" /> : <MailCheck />} {testTo.trim() ? "Send test mail" : "Send test mail to me"}
         </Button>
         <Button
           variant="outline"

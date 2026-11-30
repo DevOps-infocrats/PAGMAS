@@ -469,7 +469,8 @@ def send_now(db: Session, by: str, circle_id: str | None = None) -> OmMailRun:
 
 
 def send_test(db: Session, by: str, to: str, circle_id: str) -> OmMailRun:
-    """One circle's e-mail to the admin's own address only ("[TEST]" subject)."""
+    """One circle's e-mail as a test to ONE address – the admin's own or the one the admin typed ("[TEST]" subject,
+    no CC)."""
     c = all_row(db) if circle_id == ALL_CIRCLES else db.scalars(select(OmMailCircle).where(OmMailCircle.circle_id == circle_id)).first()
     if c is None:
         raise OmMailError(404, "Circle not found")

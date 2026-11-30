@@ -57,12 +57,18 @@ export function AmcPlanSummaryView() {
   const mtdTag = r ? `1 – ${dayMonth(r.monthAsOf)} · day ${r.month.daysElapsed} of ${r.month.daysInMonth}` : undefined;
   const weekTag = r ? `${r.week.label} · ${dayMonth(r.week.start)} – ${dayMonth(r.week.end)}` : undefined;
   const weekStatus = r ? (r.week.complete ? "Week complete" : `Day ${weekDays} of 7 · ${7 - weekDays} days left`) : undefined;
+  // Management plan of the month (targets file) – shown in a light font next to the target, as in the Monthly Plan vs
+  // Execution table; for reference only (the target, %, gap and GP lists stay on the Planned Date target).
+  const plan = t?.monthPlanTarget != null && t.monthPlanTarget > 0 ? t.monthPlanTarget : null;
+  const planRef = plan ?? undefined;
+  const vsPlan = (n: number) => `${((n / plan!) * 100).toFixed(1)}%`;
+  const planLine = plan != null && t ? `vs plan ${formatCount(plan)}: ${vsPlan(t.monthReady)} ready · ${vsPlan(t.monthConverted)} achieved` : undefined;
 
   return (
     <div className="space-y-6">
       {/* ---------------- KPI strip: month (blue) then week (orange) – short name + big number only ---------------- */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <StripKpi loading={L} icon={Target} tone="var(--series-1)" band="var(--series-1)" label="Mon Target" title={`Month target – GPs whose Planned Date falls in ${r?.month.label ?? "the month"}`} href={listHref("amc-plan-month")}>
+        <StripKpi loading={L} icon={Target} tone="var(--series-1)" band="var(--series-1)" label="Mon Target" title={`Month target – GPs whose Planned Date falls in ${r?.month.label ?? "the month"}`} href={listHref("amc-plan-month")} sub={planRef}>
           <Num v={t?.monthTarget} cls="text-heading" />
         </StripKpi>
         <StripKpi loading={L} icon={BadgeCheck} tone="var(--good)" band="var(--series-1)" label="Mon Ach / Rdy" title="Month: GP Achieved (AMC Date) / GP Ready (Ach Date)" href={listHref("amc-converted-mtd")}>
@@ -113,6 +119,7 @@ export function AmcPlanSummaryView() {
           info="GPs whose Planned Date falls in this month (whole month). Moves to the next month automatically when the data does."
           value={t?.monthTarget}
           unit="GPs planned"
+          planRef={planRef}
           detail={t && r ? <>{formatCount(t.mtdTarget)} of them due by {dayMonth(r.monthAsOf)} (month to date)</> : undefined}
           split={t && t.incMonthTarget != null ? { label: "5% Incremental Target", value: t.incMonthTarget, rest: t.monthTarget - t.incMonthTarget } : undefined}
           states={byState((x) => x.monthTarget)}
@@ -149,6 +156,7 @@ export function AmcPlanSummaryView() {
           unit={t ? `GPs ready of ${formatCount(t.monthTarget)} target` : undefined}
           pct={t?.monthReadyPct ?? null}
           pctLabel="ready"
+          planLine={planLine}
           detail={t ? <AchievedLine achieved={t.monthConverted} ready={t.monthReady} /> : undefined}
           letters={t ? { submitted: t.monthReadyLetterSubmitted, pending: t.monthReadyLetterNotSubmitted, notRecorded: 0 } : undefined}
           incremental={
@@ -234,6 +242,8 @@ function PlanCard({
   unit,
   pct,
   pctLabel,
+  planRef,
+  planLine,
   detail,
   letters,
   approval,
@@ -251,6 +261,10 @@ function PlanCard({
   info: string;
   value?: number;
   unit?: string;
+  /** management plan of the month (reference only) – shown on the right of the number */
+  planRef?: number;
+  /** achieved cards: the figure against the management plan, one light line below the bar */
+  planLine?: string;
   /** achieved cards: % of the target (drives the bar and its colour) */
   pct?: number | null;
   pctLabel?: string;
@@ -298,6 +312,7 @@ function PlanCard({
       <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span className="tabular text-[1.4375rem] font-bold leading-none tracking-tight text-heading">{formatCount(value ?? null)}</span>
         {unit && <span className="text-sm font-medium text-muted-foreground">{unit}</span>}
+        {planRef != null && <PlanTag value={planRef} className="ml-auto" />}
         {progress && (
           <span className={cn("ml-auto rounded-md px-2 py-0.5 text-sm font-semibold tabular", pctBg(pct ?? null), pctTone(pct ?? null))}>
             {fmtPct(pct ?? null)}
@@ -312,6 +327,12 @@ function PlanCard({
           {pct != null && done > 0 && <div className="h-full bg-good transition-[width] duration-500" style={{ width: `${done}%` }} />}
           {pct != null && done < 100 && <div className="h-full flex-1 bg-critical" />}
         </div>
+      )}
+
+      {planLine && (
+        <p className="tabular mt-1.5 text-xs text-subtle-foreground" title="Management plan (targets file) – for reference only, not counted as the target">
+          {planLine}
+        </p>
       )}
 
       {split && (
@@ -441,6 +462,20 @@ function IncrementalBox({ v }: { v: { target: number; ready: number; achieved: n
   );
 }
 
+/** The management plan of the month (targets file) on the right of a target: a small tinted tag, semibold, so it
+ *  stands apart from the Planned Date target. Reference only – never the target, a % or a gap. */
+function PlanTag({ value, className }: { value: number; className?: string }) {
+  return (
+    <span
+      className={cn("inline-flex shrink-0 items-baseline gap-1 whitespace-nowrap rounded-md bg-primary-soft px-2 py-0.5 text-primary", className)}
+      title="Management plan (targets file) – for reference only, not counted as the target"
+    >
+      <span className="text-[0.6875rem] font-medium">Plan</span>
+      <span className="tabular text-[0.8125rem] font-semibold">{formatCount(value)}</span>
+    </span>
+  );
+}
+
 /* ---------------------------------------------------------------- KPI strip (below the title bar) */
 
 function Num({ v, cls }: { v: number | undefined; cls: string }) {
@@ -461,6 +496,7 @@ function StripKpi({
   label,
   title,
   href,
+  sub,
   children,
 }: {
   loading: boolean;
@@ -470,6 +506,8 @@ function StripKpi({
   label: string;
   title: string;
   href: string;
+  /** management plan of the month (reference only) – shown on the right of the card */
+  sub?: number;
   children: React.ReactNode;
 }) {
   if (loading)
@@ -495,6 +533,7 @@ function StripKpi({
         <span className="block whitespace-nowrap text-[0.65625rem] font-semibold uppercase tracking-[0.04em] text-muted-foreground">{label}</span>
         <span className="block whitespace-nowrap text-[1.0625rem] font-bold leading-tight tracking-tight 2xl:text-[1.1875rem]">{children}</span>
       </span>
+      {sub != null && <PlanTag value={sub} className="ml-auto self-center" />}
     </Link>
   );
 }

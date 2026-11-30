@@ -201,16 +201,36 @@ function ReportContent() {
 
           {/* 1. the week at a glance */}
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-            <MiniKpi
-              icon={Target}
-              tone="var(--series-7)"
-              label="Total GP Target for the Week"
-              info="GPs in this week's tickets – each GP once (a GP on two tickets of the week is counted once)"
-              value={formatCount(r.cards.gpsUnique ?? r.cards.gps)}
-              unit="GPs"
-              caption={r.cards.gpsOnTwoTickets ? `${formatCount(r.cards.gpsOnTwoTickets)} GPs are on two tickets – counted once` : undefined}
-            />
-            <MiniKpi icon={CheckCircle2} tone="var(--good)" label="Ready for Letter Submission" info="GPs of this week's tickets that are achieved – ready for the letter submission (each GP once)" value={formatCount(r.cards.doneUnique ?? r.cards.done)} unit="GPs" />
+            {r.cards.weekPlanTarget != null ? (
+              // the week's GP target (AMC plan, Planned Date in the week), and how many GPs got a ticket this week
+              <MiniKpi
+                icon={Target}
+                tone="var(--series-7)"
+                label="Total GP Target for the Week"
+                info={`GP target of the week = GPs whose Planned Date falls in ${r.week.code} (AMC Conversion plan of the master data, as on the AMC Conversion page). Below it: the GPs in this week's tickets – each GP once (a GP on two tickets of the week is counted once).`}
+                value={formatCount(r.cards.weekPlanTarget)}
+                unit="GPs"
+                caption={
+                  <span
+                    title={`${formatCount(r.cards.gpsUnique ?? r.cards.gps)} GPs on this week's tickets${r.cards.gpsOnTwoTickets ? ` · ${formatCount(r.cards.gpsOnTwoTickets)} GPs are on two tickets – counted once` : ""}`}
+                  >
+                    <b className="tabular font-semibold text-foreground">{formatCount(r.cards.gpsUnique ?? r.cards.gps)}</b> GPs on tickets
+                    {r.cards.gpsOnTwoTickets ? ` · ${formatCount(r.cards.gpsOnTwoTickets)} on two` : ""}
+                  </span>
+                }
+              />
+            ) : (
+              <MiniKpi
+                icon={Target}
+                tone="var(--series-7)"
+                label="Total GP Target for the Week"
+                info="GPs in this week's tickets – each GP once (a GP on two tickets of the week is counted once)"
+                value={formatCount(r.cards.gpsUnique ?? r.cards.gps)}
+                unit="GPs"
+                caption={r.cards.gpsOnTwoTickets ? `${formatCount(r.cards.gpsOnTwoTickets)} GPs are on two tickets – counted once` : undefined}
+              />
+            )}
+            <MiniKpi icon={CheckCircle2} tone="var(--good)" label="Ready for Letter Submitted" info="GPs of this week's tickets that are achieved – ready for the letter submission (each GP once)" value={formatCount(r.cards.doneUnique ?? r.cards.done)} unit="GPs" />
             <MiniKpi icon={CalendarCheck} tone="var(--series-3)" label="AMC converted" info="GPs of this week's tickets recorded as AMC converted by the COH" value={formatCount(r.cards.amcConverted)} unit="GPs" />
             <MiniKpi icon={Ban} tone="var(--warning)" label="Non-Doable" info="Non-Doable cases on this week's tickets" value={formatCount(r.cards.nonDoable)} unit="cases" caption={r.cards.nonDoableApproved ? `${r.cards.nonDoableApproved} approved` : undefined} />
             <MiniKpi

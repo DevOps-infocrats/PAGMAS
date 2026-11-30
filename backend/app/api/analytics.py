@@ -316,7 +316,7 @@ def amc_plan(week: OptWeekId = None, date: OptDate = None, store: Store = Depend
     """GP-wise AMC conversion plan vs achievement (Planned Date / Ach Date of the GP sheet). Default = the file's latest
     week; `date` = as of a picked day (its month and week (as in the master data sheet), capped at the data date)."""
     w, _ = _period(store, week, None)
-    return store.memo(("amc-plan", w, date), lambda: amc_plan_summary(store, w, date))
+    return store.memo(("amc-plan", w, date, targets_stamp()), lambda: amc_plan_summary(store, w, date))  # a saved targets file shows at once
 
 
 @router.get("/amc-plan/area-managers", dependencies=[Depends(require_page("amc-conversion"))])

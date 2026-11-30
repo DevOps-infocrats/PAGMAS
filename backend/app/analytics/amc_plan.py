@@ -242,6 +242,15 @@ def amc_plan_summary(store: Store, week_code: str, as_of: dt.date | None = None)
         *(f"inc{p_}{f}" for p_ in ("Month", "Week") for f in ("ReadyLetterSubmitted", "ReadyLetterNotSubmitted")),
     ]
     tot = {"id": "all", "code": "ALL", "name": "Overall", **{f: total(f) for f in ("planGps", "withoutPlannedDate", "monthTarget", "mtdTarget", "mtdAchieved", "weekTarget", "weekAchieved", "overdue", *letter_fields)}}
+    # Management plan of the month (amc_month_targets.json) – shown next to the target for reference only, exactly as in
+    # the Monthly Plan vs Execution table: never used as the target, in a total, a % or a gap above.
+    mt, _ = load_month_targets()
+    plan_vals = (mt.targets.get(f"{win.month_start:%Y-%m}") if mt else None) or {}
+    for c, r in zip(sizes.index, rows):
+        whole_state = store.full_circles is None or str(c).upper() in store.full_circles  # data access: never on part of a state
+        r["monthPlanTarget"] = plan_vals.get(str(c).upper()) if whole_state else None
+    known = [r["monthPlanTarget"] for r in rows if r["monthPlanTarget"] is not None]
+    tot["monthPlanTarget"] = sum(known) if known else None
     for r in [*rows, tot]:
         r["mtdAchievedPct"] = _pct(r["mtdAchieved"], r["mtdTarget"])
         r["monthAchievedPct"] = _pct(r["mtdAchieved"], r["monthTarget"])

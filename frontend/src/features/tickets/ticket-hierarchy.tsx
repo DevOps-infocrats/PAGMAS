@@ -52,9 +52,11 @@ const errText = (e: unknown) => (e instanceof ApiError ? e.message : e instanceo
 
 const EMPTY: TicketHierarchyQuery = { page: 1, pageSize: 50 };
 
-export function HierarchyAdminView({ onOpenTicket }: { onOpenTicket: (ticketId: number) => void }) {
-  const [q, setQ] = useState<TicketHierarchyQuery>(EMPTY);
-  const [draft, setDraft] = useState<TicketHierarchyQuery>(EMPTY);
+export function HierarchyAdminView({ onOpenTicket, initial }: { onOpenTicket: (ticketId: number) => void; initial?: Partial<TicketHierarchyQuery> }) {
+  // `initial`: filters to start with (e.g. status CLOSED from the Closed Tickets card); empty values are left out
+  const start: TicketHierarchyQuery = { ...EMPTY, ...Object.fromEntries(Object.entries(initial ?? {}).filter(([, v]) => v)) };
+  const [q, setQ] = useState<TicketHierarchyQuery>(start);
+  const [draft, setDraft] = useState<TicketHierarchyQuery>(start);
   const [unit, setUnit] = useState<{ ticketId: number; unitId: number } | null>(null);
   const [tick, setTick] = useState(0);
   const res = useApiQuery(`ticket-hierarchy:${tick}:${JSON.stringify(q)}`, () => ticketApi.getHierarchy(q));

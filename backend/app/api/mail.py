@@ -602,18 +602,26 @@ def om_preview(circle_id: CircleKey, db: Session = Depends(get_db)) -> dict:
 
 class OmTestIn(BaseModel):
     circleId: str = Field(pattern=r"^[a-z0-9-]{1,40}$")
+    # one address to send the test to; blank = the signed-in admin's own address
+    to: str | None = Field(default=None, max_length=254)
 
 
 @router.post("/om/test")
 def om_test(body: OmTestIn, request: Request, admin: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)) -> dict:
-    """The circle's e-mail to the signed-in admin's own address only ("[TEST]" subject)."""
+    """The circle's e-mail as a test ("[TEST]" subject, no CC) to ONE address: the one typed by the admin, or the
+    admin's own address when left blank. Admins only, rate limited, logged (audit + delivery log)."""
+    target = admin.email
+    if body.to and body.to.strip():
+        target = valid_address(body.to.strip())
+        if target is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"'{body.to.strip()[:80]}' is not a valid e-mail address")
     _om_rate(admin.id)
     try:
-        run = om.send_test(db, admin.name, admin.email, body.circleId)
+        run = om.send_test(db, admin.name, target, body.circleId)
     except om.OmMailError as exc:
         raise _om_fail(exc) from None
-    audit(db, "om_mail_test", request, admin.id, f"{body.circleId} {run.status}")
-    return {"ok": run.status == "SUCCESS", "status": run.status, "message": run.message, "to": admin.email}
+    audit(db, "om_mail_test", request, admin.id, f"{body.circleId} to={target} {run.status}")
+    return {"ok": run.status == "SUCCESS", "status": run.status, "message": run.message, "to": target}
 
 
 class OmSendNowIn(BaseModel):
