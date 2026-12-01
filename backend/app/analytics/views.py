@@ -197,6 +197,7 @@ def _detail(store: Store, mask: np.ndarray | None, week: str, circle: str | None
         "gpsAtZero": s["gpsAtZero"],
         "naGps": s["naGps"],
         "penaltyBlocks": s["penaltyBlocks"],
+        "penaltyBlockGps": s["penaltyBlockGps"],
         "gpsBelowPenalty": s["gpsBelowPenalty"],
         "blocksAbove98": s["blocksAbove98"],
         "reportingGps": s["reportingGps"],

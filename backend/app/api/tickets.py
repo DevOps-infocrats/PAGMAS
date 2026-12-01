@@ -201,9 +201,33 @@ def kpis(scope: Scope = "mine", f: dict = Depends(_list_filters), user: CurrentU
         out["work"] = service.work_totals(db, ids)
         # "Team on these tickets": each person / FRT team once – the same people as the Ticket Report (a new field)
         out["people"] = service.people_totals(db, ids)
+        # every AM / FE / FRT team of the Escalation Matrix (of the circle filter, or the user's circles) – a new field
+        out["people"]["matrix"] = _matrix_totals(f.get("circle"), user.circles)
         # ticket hierarchy: the FE / FRT tickets under these AM tickets, per status (a new field – nothing above changes)
         out["units"] = units.level_counts(db, ids)
     return out
+
+
+def _matrix_totals(circle: str | None, circles: frozenset[str] | None) -> dict[str, int] | None:
+    """Area Managers, Field Engineers and FRT teams in the active Escalation Matrix – each person / team once, a vacant
+    AM post not counted (the Field Team & Escalation summary). For one circle (the filter), the user's circles, or all.
+    None when no Escalation Matrix has been uploaded."""
+    from ..analytics import escalation
+    from ..analytics.store import NoDataError
+
+    try:
+        store = get_store()
+        s = escalation.summary(store, store.weeks[-1].code)
+    except (escalation.NoEscalationData, NoDataError, IndexError):
+        return None
+    key = lambda v: " ".join(str(v or "").split()).lower()  # noqa: E731
+    if circle and circle.strip():
+        rows = [x for x in s["states"] if key(x["name"]) == key(circle)]
+    elif circles is not None:
+        rows = [x for x in s["states"] if key(x["name"]) in circles]
+    else:
+        rows = [s["total"]]
+    return {"am": sum(x["ams"] for x in rows), "fe": sum(x["fes"] for x in rows), "frt": sum(x["frtTeams"] for x in rows)}
 
 
 @router.get("/gp-categories")
@@ -534,7 +558,37 @@ def ticket_report(week: ReportWeek = None, circle: ReportCircle = None, user: Cu
     from ..tickets import report
 
     # a non-admin sees only the circles of their areas (User Management; no areas = every circle)
-    return report.build(db, week, circle, area_circles(db, user))
+    allowed = area_circles(db, user)
+    data = report.build(db, week, circle, allowed)
+    if data.get("cards") is not None and data.get("week"):
+        data["cards"]["weekPlanTarget"] = _week_plan_target(data["week"]["code"], circle, allowed)
+    return data
+
+
+def _week_plan_target(week_code: str, circle: str | None, allowed: frozenset[str] | None) -> int | None:
+    """The week's GP target of the AMC plan – GPs whose Planned Date falls in the week (the Week target of AMC
+    Conversion → Summary / Weekly Plan vs Execution), for the chosen circle or the circles the user may see.
+    None when the master data has no GP-wise plan or not this week."""
+    from ..analytics.amc_plan import amc_plan_summary, targets_stamp
+    from ..analytics.store import NoDataError
+
+    try:
+        store = get_store()
+        store.week(week_code)
+        s = store.memo(("amc-plan", week_code, None, targets_stamp()), lambda: amc_plan_summary(store, week_code, None))
+    except (NoDataError, KeyError, ValueError):
+        return None
+    if not s.get("hasPlan"):
+        return None
+    key = lambda v: " ".join(str(v or "").split()).lower()  # noqa: E731
+    rows = s["rows"]
+    if circle:
+        rows = [r for r in rows if key(r["name"]) == key(circle)]
+    elif allowed is not None:
+        rows = [r for r in rows if key(r["name"]) in allowed]
+    else:
+        return int(s["total"]["weekTarget"])
+    return sum(int(r["weekTarget"]) for r in rows)
 
 
 @router.get("/report.xlsx")

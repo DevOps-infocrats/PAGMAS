@@ -103,6 +103,9 @@ def summarize(store: Store, mask: np.ndarray | pd.Series, week_code: str) -> dic
         "gpsAtZero": int((mtd == 0).sum()),
         "naGps": int((amc & mtd.isna()).sum()),
         "penaltyBlocks": int((block_avail < s.penalty_threshold).sum()),
+        # inside those penalty blocks: the AMC GPs with MTD availability below the threshold (same 2-decimal rounding as
+        # gpsBelowPenalty; the O&M mail's "GPs <90% in penalty blocks")
+        "penaltyBlockGps": int(((mtd.round(2) < s.penalty_threshold) & blocks.isin(block_avail[block_avail < s.penalty_threshold].index)).sum()),
         # State Performance Comparison: GPs below the penalty threshold (0% included), blocks above the healthy
         # threshold (block mean of AMC GPs, like penaltyBlocks) and the reporting bases of the percentages.
         # Workbook rule (O&M "GP Uptime Performance (AMC GPs)": the bands below 90% added up): the MTD value is

@@ -146,13 +146,16 @@ def test_all_circles_page_has_every_circle(ctx):
     # the All Circles page: portal design, two columns, no AMC month / week targets, MTD distribution, month-wise table
     for part in ('alt="Pratap – Carving Lives"', 'src="cid:om-logo"', "Daily MIS · BN3 O&amp;M", "DATA AS OF", "HoTo completion (GPs)", "Total GPs", "NP / Closed", "AMC conversion",
                  "Route km (RKM)", "GPs &lt;90% in penalty blocks", "Uptime distribution – AMC GPs (MTD, ", "Tiles &amp; distribution: MTD", "– weekly", "Month-wise one-time-up GPs",
-                 'class="om-frame"', "zoom:", 'content="width=1640"'):  # auto framing: one layout, scaled to the screen
+                 'class="om-frame"', "zoom:", 'content="width=1320"'):  # auto framing: one layout, scaled to the screen
         assert part in html, part
     for gone in ("MTD Ready", "WTD Ready", "AMC target –", "Pending", "NETWORK<br>ANALYTICS", *(f'{c["name"]} Circle' for c in ctx.circles())):
         assert gone not in html, gone  # circle cards show just the circle name
     assert html.index("One-Time Up GPs") < html.index("Field Force") and html.index("AMC Status") < html.index("Uptime Trend")
     assert len(html.encode()) < 100_000  # Gmail clips larger mails
-    one, _ = render(views[0])  # the circle e-mail: the same style (header, sections, fonts), its own KPI tiles
+    # approved look: Segoe UI, circle colours teal / logo blue / light purple, months below the April base in light red
+    assert "font-family:Segoe UI" in html and "#0f9a45" in html and "#00a088" in html and "#0a5a8c" in html and "below the" in html
+    one, _ = render(views[0])
+    assert "Segoe UI" not in one and "#fde3e3" not in one  # the single circle page keeps its own look  # the circle e-mail: the same style (header, sections, fonts), its own KPI tiles
     assert "Daily MIS · BN3 O&amp;M" in one and "One-Time Up GPs" in one and "HoTo completion (GPs)" not in one and 'content="width=1080"' in one
     assert "Definitions" in html and "🏗" not in html and "🏗" not in one  # numbered badges, no emoji
 
@@ -270,6 +273,18 @@ def test_test_mail_goes_to_the_admin_only(client, ctx, clean_om, smtp):  # noqa:
     assert ctx.circles()[0]["name"] in body and "O&amp;M Daily Dashboard" in body
     log = client.get("/api/v1/mail/om/deliveries", params={"kind": "TEST"}).json()
     assert log["total"] == 1 and log["items"][0]["status"] == "SENT" and log["items"][0]["to"] == [ADMIN_EMAIL]
+
+
+def test_test_mail_to_a_typed_address_only(client, ctx, clean_om, smtp):  # noqa: F811
+    h, c1 = _setup(client, ctx)
+    assert client.post("/api/v1/mail/om/test", json={"circleId": c1, "to": "not-an-address"}, headers=h).status_code == 422
+    assert not all_sent()
+    r = client.post("/api/v1/mail/om/test", json={"circleId": c1, "to": "Someone.Else@Gmail.com"}, headers=h)
+    assert r.status_code == 200 and r.json()["ok"] and r.json()["to"] == "someone.else@gmail.com", r.text
+    m = all_sent()[-1]
+    assert m["To"] == "someone.else@gmail.com" and m["Cc"] is None and m["Subject"].startswith("[TEST]")  # only that address
+    log = client.get("/api/v1/mail/om/deliveries", params={"kind": "TEST"}).json()
+    assert log["items"][0]["to"] == ["someone.else@gmail.com"]
 
 
 def test_send_now_one_mail_per_enabled_circle_with_to_and_cc(client, ctx, clean_om, smtp):  # noqa: F811

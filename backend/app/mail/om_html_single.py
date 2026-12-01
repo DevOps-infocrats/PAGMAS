@@ -1,6 +1,6 @@
 """O&M Daily Dashboard – the e-mail of ONE circle (what a circle head receives), in the All Circles style.
 
-Same building blocks as the All Circles page (app.mail.om_html): the portal header (full Pratap logo, "Daily MIS · BN3
+Same building blocks as the All Circles page (app.mail.om_html), in the colours of the Pratap logo for every circle: the portal header (full Pratap logo, "Daily MIS · BN3
 O&M", DATA AS OF pill, week chip), numbered section frames, portal fonts / colours, glyph dots, auto framing (one fixed
 page width, scaled to the screen) and the hidden per-mail tokens against Gmail's trimming. The figures of the circle
 are shown as small KPI tiles (3 per row) so the page stays compact:
@@ -25,6 +25,9 @@ from . import om_html as oa
 
 FONT = oa.FONT
 WIDTH = 1040  # page width (one circle): scaled, never re-flowed – see om_html._frame_css
+# the colours of the Pratap logo – the same for every circle (no circle colours on this page)
+BRAND, BRAND_LIGHT = "#12ad4b", "#d6f3df"  # logo green and its light tint: bars, charts, dots, table
+BRAND_STRIP = f"background:{BRAND};background-image:linear-gradient(90deg,#00b830 0%,#00a088 50%,#0a90c0 100%)"  # tile top strip (green where gradients are not shown)
 # compact cards on this page: smaller paddings, row spacing and big figures than the All Circles page
 COMPACT = [
     ('<tr><td style="padding:10px 12px">', '<tr><td style="padding:7px 11px">'),  # card body
@@ -46,11 +49,13 @@ def _kpi(label: str, value: str, sub: str, tone: str) -> str:
             f'<div style="{FONT};font-size:10px;color:{oa.MUTED};white-space:nowrap">{sub}</div></td></tr></table></td>')
 
 
-def _tile(label: str, value: str, sub: str = "", colour: str = oa.PRIMARY, bar: float | None = None, light: str = "#e5eaf1", value_colour: str = "") -> str:
-    """A small KPI tile: coloured top line (circle colour), label, figure, one-line caption, optional bar."""
-    bar_html = f'<div style="margin-top:5px">{oa._bar(bar, colour, light, 4)}</div>' if bar is not None else ""
+def _tile(label: str, value: str, sub: str = "", colour: str = "", bar: float | None = None, light: str = "", value_colour: str = "") -> str:
+    """A small KPI tile: the logo gradient as its top strip, label, figure, one-line caption, optional bar (logo green).
+    colour / light are accepted for the callers but every circle uses the same brand colours."""
+    bar_html = f'<div style="margin-top:5px">{oa._bar(bar, BRAND, BRAND_LIGHT, 4)}</div>' if bar is not None else ""
     return (
-        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid {oa.LINE};border-top:3px solid {colour};border-radius:8px;border-collapse:separate;background:#ffffff">'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid {oa.LINE};border-radius:8px;border-collapse:separate;background:#ffffff;overflow:hidden">'
+        f'<tr><td style="height:3px;line-height:3px;font-size:1px;{BRAND_STRIP};border-radius:7px 7px 0 0">&nbsp;</td></tr>'
         f'<tr><td style="padding:6px 9px 7px">'
         f'<div style="{FONT};font-size:9px;font-weight:700;color:{oa.MUTED};text-transform:uppercase;letter-spacing:.3px;white-space:nowrap;overflow:hidden">{label}</div>'
         f'<div style="{FONT};font-size:16px;font-weight:800;color:{value_colour or oa.INK};white-space:nowrap;margin-top:2px">{value}</div>'
@@ -140,8 +145,8 @@ def _s6(v: dict[str, Any], c: str) -> str:
 def render_html(v: dict[str, Any], gen: str, inline_logo: bool = False) -> str:
     """The HTML of one circle's e-mail. inline_logo: the logo inside the file (preview / download); otherwise "cid:"
     (the e-mail attaches it – om_html.attach_logo)."""
-    cs = [(v, *oa._colours(v, 0))]
-    c, lt = cs[0][1], cs[0][2]
+    cs = [(v, BRAND, BRAND_LIGHT)]  # one brand colour for every circle
+    c, lt = BRAND, BRAND_LIGHT
     a, o, u = v["amc"], v["oneTimeUp"], v["uptime"]
     as_of = dt.date.fromisoformat(v["dataAsOf"])
     week_line = f"{oa._e(v['week'])} · {oa._e(v['weekRange'])}" + ("" if v["weekComplete"] else " · in progress")
@@ -163,7 +168,7 @@ def render_html(v: dict[str, Any], gen: str, inline_logo: bool = False) -> str:
     c1 = oa._block(s1) + oa._block(s3) + oa._block(s5) + oa._block(s6) + defs_html
     c2 = oa._block(s2) + oa._block(s4)
     rows = ('<tr><td style="padding:0 10px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="table-layout:fixed"><tr>'
-            f'<td width="50%" valign="top">{c1}</td><td width="50%" valign="top">{c2}</td></tr></table></td></tr>')
+            f'<td width="50%" valign="top" style="width:50%">{c1}</td><td width="50%" valign="top" style="width:50%">{c2}</td></tr></table></td></tr>')
     head = oa._header(f"{oa._dot(c)} {oa._e(v['circle'])}", as_of, week_line, oa._logo_src(inline_logo))
     # the three highlight tiles in their own row under the header (keeps the header inside the page width)
     tiles = ('<tr><td style="padding:12px 16px 2px"><table role="presentation" cellpadding="0" cellspacing="0"><tr>'

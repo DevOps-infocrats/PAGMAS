@@ -160,7 +160,12 @@ function AdminTickets() {
       ) : gpView ? (
         <GpMonitorView category={gpView} hrefFor={catHref} />
       ) : treeView ? (
-        <HierarchyAdminView onOpenTicket={(id) => open(id)} />
+        // ?status= / ?circle= / ?week= (e.g. from the Closed Tickets card) start the list with those filters
+        <HierarchyAdminView
+          key={`${params.get("status") ?? ""}|${params.get("circle") ?? ""}|${params.get("week") ?? ""}`}
+          onOpenTicket={(id) => open(id)}
+          initial={{ status: params.get("status") || undefined, circle: params.get("circle") || undefined, week: params.get("week") || undefined }}
+        />
       ) : (
         <AdminTicketList tick={tick} onOpen={(id) => open(id)} onChanged={changed} />
       )}
@@ -179,7 +184,7 @@ function AdminTickets() {
   );
 }
 
-function AdminKpis({ k, filtered, onWorking }: { k?: TicketKpis; filtered: boolean; onWorking?: () => void }) {
+function AdminKpis({ k, filtered, onWorking, closedHref }: { k?: TicketKpis; filtered: boolean; onWorking?: () => void; closedHref?: string }) {
   const L = !k;
   const w = k?.work;
   // Every card counts TICKETS of all three levels – AM tickets (TKT-000123), FE tickets (one per FE) and FRT tickets
@@ -242,32 +247,43 @@ function AdminKpis({ k, filtered, onWorking }: { k?: TicketKpis; filtered: boole
         icon={CircleCheck}
         tone="var(--good)"
         label="Closed Tickets"
-        info={`Closed tickets – each closed on its own (AM ticket: by the Admin · FE ticket: by its Area Manager · FRT ticket: when the FE verified its GP). Closing one never closes another. ${levels}${scope}`}
+        href={closedHref}
+        info={`Closed tickets – each closed on its own (AM ticket: by the Admin · FE ticket: by its Area Manager · FRT ticket: when the FE verified its GP). Closing one never closes another. ${levels}${scope}${closedHref ? " Click to see which tickets are closed." : ""}`}
         value={formatCount(sum("closed"))}
         unit="tickets"
         caption={split("closed")}
       />
     </div>
-    {k?.people ? <TeamDropdown p={k.people} /> : null}
+    {k?.people ? <TeamDropdown p={k.people} tickets={{ am: am.total, fe: fe.total, frt: frt.total }} /> : null}
     </div>
   );
 }
 
-/** "Team on these tickets": a dropdown under the KPIs – closed by default; open = the people of the tickets per role,
- * each person / FRT team ONCE (the same numbers as the Ticket Report's "Tickets generated for AM / FE / FRT"). */
-function TeamDropdown({ p }: { p: TicketPeopleTotals }) {
+/** "Team on these tickets": a dropdown under the KPIs – closed by default. Per role (AM / FE / FRT), left to right:
+ * everyone in the Escalation Matrix (each person / FRT team once) → tickets generated for that level (same as the
+ * cards above) → the people on those tickets (each once) → of them working / not started → with / without a login. */
+function TeamDropdown({ p, tickets }: { p: TicketPeopleTotals; tickets: { am: number; fe: number; frt: number } }) {
   const [open, setOpen] = useState(false);
+  const m = p.matrix ?? null;
   const rows = [
-    { role: "AM", label: "Area Managers", n: p.am, worked: p.amWorked, login: p.amLogin, tickets: p.amTickets },
-    { role: "FE", label: "Field Engineers", n: p.fe, worked: p.feWorked, login: p.feLogin, tickets: p.feTickets },
-    { role: "FRT", label: "FRT teams", n: p.frt, worked: p.frtWorked, login: p.frtLogin, tickets: p.frtTickets },
+    { role: "AM", label: "Area Managers", n: p.am, worked: p.amWorked, login: p.amLogin, generated: tickets.am, matrix: m?.am },
+    { role: "FE", label: "Field Engineers", n: p.fe, worked: p.feWorked, login: p.feLogin, generated: tickets.fe, matrix: m?.fe },
+    { role: "FRT", label: "FRT teams", n: p.frt, worked: p.frtWorked, login: p.frtLogin, generated: tickets.frt, matrix: m?.frt },
   ];
   const sum = (f: (r: (typeof rows)[number]) => number) => rows.reduce((a, r) => a + f(r), 0);
+  // Escalation Matrix: "—" when no matrix has been uploaded
+  const matrixCell = (v: number | undefined) => (m ? formatCount(v ?? 0) : "—");
   const cols = [
-    { key: "Assigned", info: "Different people on the tickets – each person (FRT: each FRT team) counted once, however many tickets they are on. AM / FE = the people the tickets were sent to" },
-    { key: "Working", info: "Did something on their ticket – a Daily Achievement, a verify / approve / return or a Non-Doable step" },
-    { key: "Not started", info: "Nothing done on their ticket yet" },
-    { key: "No login", info: "No dashboard login – cannot work on the ticket" },
+    {
+      key: "Total (Escalation Matrix)",
+      info: "Every Area Manager, Field Engineer and FRT team in the active Escalation Matrix (Field Team & Escalation) – each person / FRT team counted once (unique), a vacant AM post not counted. With a circle filter: that circle only.",
+    },
+    { key: "Tickets generated", info: "Tickets of this level (same as the cards above): AM ticket = one per Area Manager task · FE ticket = one per Field Engineer under it · FRT ticket = one per GP" },
+    { key: "Assigned", info: "People on these tickets – each person (FRT: each FRT team) counted once, however many tickets they are on" },
+    { key: "Working", info: "Assigned people who did something on their ticket – a Daily Achievement, a verify / approve / return or a Non-Doable step" },
+    { key: "Not started", info: "Assigned people who have done nothing on their ticket yet" },
+    { key: "Login", info: "Assigned people with a dashboard login" },
+    { key: "No login", info: "Assigned people without a dashboard login – cannot work on the ticket" },
   ];
   return (
     <Card className="overflow-hidden p-0">
@@ -287,7 +303,7 @@ function TeamDropdown({ p }: { p: TicketPeopleTotals }) {
       </button>
       {open && (
         <div id="team-on-tickets" className="overflow-x-auto border-t border-border">
-          <table className="w-full min-w-[36rem] text-[0.8125rem]">
+          <table className="w-full min-w-[52rem] text-[0.8125rem]">
             <thead className="bg-muted/60 text-[0.6875rem] uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="px-4 py-2 text-left font-semibold">Role</th>
@@ -303,21 +319,24 @@ function TeamDropdown({ p }: { p: TicketPeopleTotals }) {
                 <tr key={r.role} className="border-t border-border">
                   <td className="px-4 py-2">
                     <span className="font-semibold">{r.role}</span> <span className="text-[0.75rem] text-muted-foreground">{r.label}</span>
-                    <span className="block text-[0.6875rem] text-muted-foreground">
-                      on {formatCount(r.tickets)} ticket{r.tickets === 1 ? "" : "s"}
-                    </span>
                   </td>
+                  <td className="px-4 py-2 text-right font-semibold">{matrixCell(r.matrix)}</td>
+                  <td className="px-4 py-2 text-right">{formatCount(r.generated)}</td>
                   <td className="px-4 py-2 text-right font-semibold">{formatCount(r.n)}</td>
-                  <td className="px-4 py-2 text-right">{formatCount(r.worked)}</td>
+                  <td className="px-4 py-2 text-right text-good-text">{formatCount(r.worked)}</td>
                   <td className="px-4 py-2 text-right">{formatCount(r.n - r.worked)}</td>
+                  <td className="px-4 py-2 text-right">{formatCount(r.login)}</td>
                   <td className={`px-4 py-2 text-right ${r.n - r.login > 0 ? "font-semibold text-critical-text" : "text-muted-foreground"}`}>{formatCount(r.n - r.login)}</td>
                 </tr>
               ))}
               <tr className="border-t border-border bg-muted/30 font-semibold">
                 <td className="px-4 py-2">Total</td>
+                <td className="px-4 py-2 text-right">{m ? formatCount(m.am + m.fe + m.frt) : "—"}</td>
+                <td className="px-4 py-2 text-right">{formatCount(sum((r) => r.generated))}</td>
                 <td className="px-4 py-2 text-right">{formatCount(sum((r) => r.n))}</td>
                 <td className="px-4 py-2 text-right">{formatCount(sum((r) => r.worked))}</td>
                 <td className="px-4 py-2 text-right">{formatCount(sum((r) => r.n - r.worked))}</td>
+                <td className="px-4 py-2 text-right">{formatCount(sum((r) => r.login))}</td>
                 <td className="px-4 py-2 text-right">{formatCount(sum((r) => r.n - r.login))}</td>
               </tr>
             </tbody>
@@ -532,7 +551,14 @@ function AdminTicketList({ tick, onOpen, onChanged }: { tick: number; onOpen: (i
           <ErrorState error={kpis.error} onRetry={kpis.reload} />
         </Card>
       ) : (
-        <AdminKpis k={kpis.data ?? kpis.staleData} filtered={filtered} onWorking={() => setWorkingOpen(true)} />
+        <AdminKpis
+          k={kpis.data ?? kpis.staleData}
+          filtered={filtered}
+          onWorking={() => setWorkingOpen(true)}
+          // Closed Tickets: every closed AM / FE / FRT ticket – the Ticket hierarchy list with the "Closed" status
+          // (the circle and week chosen above go along)
+          closedHref={`${pathname}?${new URLSearchParams({ view: "hierarchy", status: "CLOSED", ...(mon.circle ? { circle: mon.circle } : {}), ...(mon.week ? { week: mon.week } : {}) }).toString()}`}
+        />
       )}
       {gpKpis.error ? (
         <Card>

@@ -25,6 +25,7 @@ table cells; below Gmail's 100 KB clipping. Every value is HTML-escaped – rema
 from __future__ import annotations
 
 import datetime as dt
+import re
 from functools import lru_cache
 from html import escape
 from pathlib import Path
@@ -43,7 +44,11 @@ BAD = "#b42318"
 PRIMARY = "#0a78b0"
 HEADING = "#0c2a3d"
 FONT = "font-family:Inter,Arial,sans-serif"  # short: repeated on every cell (Outlook does not inherit fonts)
-CIRCLE_COLOURS = {"rajasthan": ("#f6821f", "#fde6d2"), "haryana": ("#1baf7a", "#d3f2e6"), "assam": ("#4a3aa7", "#e2def4")}  # portal chart series
+# circle colours, left to right like the logo's gradient: logo green -> teal -> dark blue
+CIRCLE_COLOURS = {"rajasthan": ("#0f9a45", "#d4f0de"), "haryana": ("#00a088", "#cdeee6"), "assam": ("#0a5a8c", "#d3e2ee")}
+# the earlier bars of the charts: a visible tint of the circle colour (the light colour stays for the bar tracks)
+CHART_TINT = {"#d4f0de": "#8fd3a8", "#cdeee6": "#8ad2c3", "#d3e2ee": "#8aaecb"}
+BELOW_BASE = "background:#fde3e3;color:#b42318;"  # month-wise table: a month below the base month (April)
 FALLBACK_COLOURS = [("#0a7fc0", "#d6ebf7"), ("#eda100", "#fbefcc"), ("#e87ba4", "#fae3ec"), ("#008300", "#d1ead1")]
 DIST_COLOURS = ["#0ca30c", "#7fd17f", "#fab219", "#ec835a", "#d03b3b"]  # >98 · 95–98 · 90–95 · 75–90 · <75
 DIST_DARK_TEXT = ("#7fd17f", "#fab219")  # light segments get dark figures
@@ -207,7 +212,7 @@ def _columns(points: list[dict[str, Any]], colour: str, light: str, height: int 
         cols.append(
             f'<td valign="bottom" align="center" style="padding:0 2px">'
             f'<div style="{FONT};font-size:10px;font-weight:{700 if cur else 400};color:{colour if cur else MUTED};margin-bottom:2px">{n(v)}</div>'
-            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="background:{colour if cur else light};height:{h}px;line-height:{h}px;font-size:1px;border-radius:3px 3px 0 0">&nbsp;</td></tr></table></td>'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="background:{colour if cur else CHART_TINT.get(light, light)};height:{h}px;line-height:{h}px;font-size:1px;border-radius:3px 3px 0 0">&nbsp;</td></tr></table></td>'
         )
         labels.append(f'<td align="center" style="{FONT};font-size:9px;color:{INK if cur else MUTED};font-weight:{700 if cur else 400};padding-top:3px;white-space:nowrap">{_e(p["label"])}</td>')
     return (
@@ -306,10 +311,10 @@ def _s3(cs: list[Circle]) -> str:
             (_e(o["currentLabel"]), n(o["current"]), f"{_delta(o['delta'])} vs {_e(prev)}" if o["delta"] is not None else "", ""),
         ]))
         cards.append(_card(_e(v["circle"]), c, body))
-    return _grid(cards) + _month_table(cs)
+    return _grid(cards) + _month_table(cs, below_base=True)
 
 
-def _month_table(cs: list[Circle]) -> str:
+def _month_table(cs: list[Circle], below_base: bool = False) -> str:
     """Month-wise one-time-up GPs: base month, full months, last month MTD vs this month MTD (same days), AMC / Non-AMC
     split of this month."""
     t0 = cs[0][0]["oneTimeUp"].get("table") or {}
@@ -319,14 +324,28 @@ def _month_table(cs: list[Circle]) -> str:
     th = f"{FONT};font-size:10px;font-weight:700;color:{MUTED};text-transform:uppercase;padding:7px 5px;background:#e6f2f9;border-bottom:1px solid {LINE}"
     td = f"{FONT};font-size:12px;color:{INK};padding:7px 5px;border-bottom:1px solid {LINE}"
     bg = {"amc": "background:#ecf8ef;", "nonAmc": "background:#fdf3ea;"}
+    # below_base: every month (full months, last month MTD, this month MTD) under the base month is light red;
+    # AMC / Non-AMC are a split of this month – not compared
+    base_key = cols[0]["key"]
+    compared = {col["key"] for col in cols[1:] if col["key"] not in ("amc", "nonAmc")}
     head = f'<td style="{th}">Circle</td>' + "".join(f'<td align="right" style="{th}">{_e(col["label"])}</td>' for col in cols)
     body = ""
     for v, c, _lt in cs:
         vals = (v["oneTimeUp"].get("table") or {}).get("values") or {}
+        base = vals.get(base_key)
+
+        def style(key: str, vals: dict = vals, base: Any = base) -> str:
+            if below_base and key in compared and base is not None and vals.get(key) is not None and vals[key] < base:
+                return BELOW_BASE
+            return bg.get(key, "")
+
         body += (f'<tr><td style="{td};font-weight:700;white-space:nowrap">{_dot(c)} {_e(v["circle"])}</td>'
-                 + "".join(f'<td align="right" style="{td};{bg.get(col["key"], "")}{"font-weight:800;" if col.get("current") else ""}">{n(vals.get(col["key"]))}</td>' for col in cols)
+                 + "".join(f'<td align="right" style="{td};{style(col["key"])}{"font-weight:800;" if col.get("current") else ""}">{n(vals.get(col["key"]))}</td>' for col in cols)
                  + "</tr>")
-    return (_heading("Month-wise one-time-up GPs", f"· {_e(t0.get('note', ''))}")
+    note = _e(t0.get("note", ""))
+    if below_base:
+        note += f' · <span style="{BELOW_BASE}padding:0 4px;border-radius:3px">light red</span> = below the {_e(cols[0]["label"].replace(" base", ""))} base'
+    return (_heading("Month-wise one-time-up GPs", f"· {note}")
             + f'<div style="padding:0 5px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid {LINE};border-radius:8px;border-collapse:separate;overflow:hidden">'
             f"<tr>{head}</tr>{body}</table></div>")
 
@@ -458,7 +477,7 @@ def _logo_src(inline: bool) -> str:
 
 def _header(title_line: str, as_of: dt.date, week_line: str, logo_src: str) -> str:
     """The portal page header: white card, brand line on top, hero surface, logo, title, DATA AS OF pill, week chip."""
-    wordmark = (f'<td valign="middle" width="150" style="padding-right:18px;border-right:1px solid {LINE}">'
+    wordmark = (f'<td valign="middle" width="150" style="padding-right:18px;border-right:1px solid {LINE};width:150px;min-width:150px">'
                 f'<img src="{logo_src}" width="144" height="54" alt="Pratap – Carving Lives" style="display:block;border:0;outline:none;width:144px;height:54px"></td>')
     title = (f'<td valign="middle" style="padding:0 14px">'
              f'<div style="{FONT};font-size:11px;font-weight:600;color:{MUTED}">Daily MIS · BN3 O&amp;M</div>'
@@ -470,10 +489,14 @@ def _header(title_line: str, as_of: dt.date, week_line: str, logo_src: str) -> s
              f'<span style="display:inline-block;width:7px;height:7px;border-radius:4px;background:#0ca30c"></span>&nbsp; {pill}</span></div>'
              f'<div style="margin-top:6px"><span style="{FONT};display:inline-block;font-size:11px;font-weight:600;color:{HEADING};background:#ffffff;border:1px solid {LINE};border-radius:8px;padding:5px 10px">{week_line}</span></div></td>')
     return (
-        f'<tr><td style="padding:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate">'
+        # brand line and hero are rows of the page table itself, so they always span the page (the Gmail phone app
+        # drops table widths when it fits a wide mail to the screen). The DATA AS OF pill and the week chip are a table
+        # aligned right (align + float – kept by Gmail, Outlook and the phone apps), so they sit at the right end
+        # whatever width the client gives; logo and title are a table aligned left.
         f'<tr><td style="height:4px;line-height:4px;font-size:1px;background:#0a8fc4;background-image:linear-gradient(90deg,#0f9a45 0%,#0a8fc4 55%,#0a6fa6 100%);border-radius:10px 10px 0 0">&nbsp;</td></tr>'
         f'<tr><td style="padding:16px 22px;background:#ffffff;background-image:linear-gradient(110deg,#ecf8f0 0%,#ffffff 45%,#e7f3fa 100%);border-bottom:1px solid {LINE}">'
-        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>{wordmark}{title}{chips}</tr></table></td></tr></table></td></tr>'
+        f'<table role="presentation" align="right" cellpadding="0" cellspacing="0" style="float:right"><tr>{chips}</tr></table>'
+        f'<table role="presentation" align="left" cellpadding="0" cellspacing="0" style="float:left"><tr>{wordmark}{title}</tr></table></td></tr>'
     )
 
 
@@ -531,7 +554,7 @@ def _dashboard(views: list[dict[str, Any]], gen: str, width: int, logo_src: str)
     c2 = _block(s2) + _block(s4)
     rows = (
         '<tr><td style="padding:0 10px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="table-layout:fixed"><tr>'
-        f'<td width="50%" valign="top">{c1}</td><td width="50%" valign="top">{c2}</td>'
+        f'<td width="50%" valign="top" style="width:50%">{c1}</td><td width="50%" valign="top" style="width:50%">{c2}</td>'
         "</tr></table></td></tr>"
     )
     foot = (f'<tr><td style="padding:6px 22px 16px">{MARK}<div style="{FONT};font-size:11px;color:{MUTED}">Generated on {gen} from {_e(first["sourceFile"]) or "the active master data"}'
@@ -563,7 +586,102 @@ def render_all(views: list[dict[str, Any]], generated_at: dt.datetime | None = N
         raise ValueError("no circles")
     gen = (generated_at or dt.datetime.now()).strftime("%d %b %Y %H:%M")
     views = sorted(views, key=lambda v: -(v["hoto"]["gpsScope"] or 0))  # largest circle first (Rajasthan · Haryana · Assam)
-    return _dashboard(views, gen, PAGE_WIDTH, _logo_src(inline_logo)), "\n\n".join(text(v, gen) for v in views)
+    return _all_type(_dashboard(views, gen, PAGE_WIDTH, _logo_src(inline_logo))), "\n\n".join(text(v, gen) for v in views)
+
+
+ALL_FONT = "font-family:Segoe UI,Arial"  # professional on Windows / Outlook, Arial elsewhere (short: on every cell)
+_ROW_LABEL = re.compile(r'(<td valign="middle" style="(?:border-top:1px solid #dde5eb;)?padding:7px 0;[^"]*?color:#3b4754)')
+_TOTAL_LABEL = re.compile(r'(<td style="font-family:[^";]+;font-size:\d+px;color:#3b4754)(">Total GPs</td>)')
+
+
+def _all_type(html: str) -> str:
+    """Typography of the All Circles page (applied to the finished page, so the single circle page that shares the
+    building blocks keeps its own): Segoe UI, small text (9–14 px) 2 px larger – the big figures unchanged – and the
+    sub-headings inside the cards (Total GPs, HoTo Blocks, AMC GPs, Incremental GPs …) in dark ink, normal weight
+    (Outlook shows semibold as full bold); the card figures semibold 15 px and the small "/ scope", "RKM" after them
+    normal weight, so the figures do not look too heavy. The layout tables'
+    role="presentation" is left out to stay well below Gmail's 100 KB clipping."""
+    html = html.replace(FONT, ALL_FONT)
+    html = re.sub(r"font-size:(9|10|11|12|13|14)px", lambda m: f"font-size:{int(m.group(1)) + 2}px", html)
+    html = _ROW_LABEL.sub(lambda m: m.group(1)[: -len(TEXT)] + INK + ";font-weight:400", html)
+    html = _TOTAL_LABEL.sub(lambda m: m.group(1)[: -len(TEXT)] + INK + ";font-weight:400" + m.group(2), html)
+    # card figures: the "Segoe UI Semibold" face by name at normal weight – Outlook (which shows any weight above
+    # normal as full bold) and Windows show a true semibold, other clients the normal face
+    html = html.replace(f"{ALL_FONT};font-size:16px;font-weight:700", "font-family:Segoe UI Semibold,Segoe UI,Arial;font-size:15px;font-weight:400")
+    # the small "/ 314", "RKM" after a figure: regular face, normal weight
+    html = html.replace(f"font-size:13px;font-weight:600;color:{MUTED}", f"{ALL_FONT};font-size:13px;font-weight:400;color:{MUTED}")
+    html = html.replace(';font-weight:400">Route km (RKM)</td>', ';font-weight:400;white-space:nowrap">Route km (RKM)</td>')  # one line
+    return _fixed_widths(_scale(html.replace(' role="presentation"', "")))
+
+
+# The All Circles page is built at 1600 px and sent at 80 % of that (1280 px): every px value – fonts, paddings,
+# heights, radii, the logo – and every pixel width / height attribute x 0.8 (1 px stays 1 px). Classic Outlook shows
+# it at 100 % zoom the way it showed the 1600 px page at 80 % zoom, with no sideways scrolling on a laptop.
+ALL_SCALE = 0.8
+ALL_WIDTH = round(PAGE_WIDTH * ALL_SCALE)
+_DATA_URI = re.compile(r'(data:[^"]+)')
+
+
+def _s(v: float) -> float:
+    """A px value of the All Circles page at ALL_SCALE (1 px and less unchanged)."""
+    return v if v <= 1 else max(1, round(v * ALL_SCALE))
+
+
+def _scale(html: str) -> str:
+    head, body = html.split("</head>", 1)
+    head = re.sub(r'<meta name="viewport" content="width=\d+">', f'<meta name="viewport" content="width={ALL_WIDTH + PAGE_MARGIN}">', head)
+    head = re.sub(r"<style>.*?</style>", lambda _m: _frame_css(ALL_WIDTH), head, flags=re.S)
+    parts = _DATA_URI.split(body)  # the inline logo (preview / download) is left as it is
+    for i in range(0, len(parts), 2):
+        p = re.sub(r"(\d+(?:\.\d+)?)px", lambda m: f"{_s(float(m.group(1))):g}px", parts[i])
+        parts[i] = re.sub(r'\b(width|height)="(\d+)"', lambda m: f'{m.group(1)}="{_s(int(m.group(2))):g}"', p)
+    return head + "</head>" + "".join(parts)
+
+
+# Classic Outlook (Word engine) ignores % widths and table-layout:fixed and sizes columns by their text: circle cards
+# of one section came out unequal, labels broke into two lines and chart bars squeezed. The All Circles page has one
+# fixed width, so its layout tables get pixel widths – Word keeps td widths inside a table with a pixel width.
+# Browsers and the other clients show the same as with the % widths.
+_PAGE_COLS = '<table width="100%" cellpadding="0" cellspacing="0" style="table-layout:fixed"><tr><td width="50%" valign="top" style="width:50%">'
+_P5, _P2 = f"{_s(5):g}px", f"{_s(2):g}px"  # grid cell padding, chart column padding (after _scale)
+_GRID = f'<table width="100%" cellpadding="0" cellspacing="0" style="table-layout:fixed"><tr><td valign="top" width="33%" style="padding:{_P5}">'
+_GRID_NEXT = f'</td><td valign="top" width="33%" style="padding:{_P5}">'
+_CHART = re.compile(r'(<table width="100%" cellpadding="0" cellspacing="0" style="table-layout:fixed;margin-top:' + f"{_s(6):g}" + r'px">)(<tr style="height:\d+px">.*?</tr><tr>.*?</tr></table>)', re.S)
+_BAR_TD = f'<td valign="bottom" align="center" style="padding:0 {_P2}">'
+_LABEL_TD = '<td align="center" style='
+MSO_BR = "<!--[if mso]><br><![endif]-->"  # a line break only Outlook (Word engine) shows
+
+
+def _fixed_widths(html: str) -> str:
+    """Pixel widths for the All Circles layout (the width attribute for Word is the whole cell, the CSS width for
+    browsers is without the padding), from the scaled paddings (page ALL_WIDTH): 2 page columns, 3 equal circle cards
+    per section, chart columns of equal width. The running month / week label of a chart is set in two lines in
+    Outlook only (mso conditional), so it does not widen its column."""
+    col = (ALL_WIDTH - 2 - 2 * _s(10)) // 2  # frame border, page padding 0 10px
+    html = html.replace(_PAGE_COLS, f'<table width="{2 * col}" cellpadding="0" cellspacing="0" style="table-layout:fixed;width:{2 * col}px"><tr><td width="{col}" valign="top" style="width:{col}px">')
+    html = html.replace('</td><td width="50%" valign="top" style="width:50%">', f'</td><td width="{col}" valign="top" style="width:{col}px">')
+    grid = col - 2 * _s(6) - 2 - 2 * _s(11)  # section padding 6px, border, inner padding 11px
+    cell, pad = grid // 3, 2 * _s(5)
+    html = html.replace(_GRID, f'<table width="{3 * cell}" cellpadding="0" cellspacing="0" style="table-layout:fixed;width:{3 * cell}px"><tr><td valign="top" width="{cell}" style="padding:{_P5};width:{cell - pad}px">')
+    html = html.replace(_GRID_NEXT, f'</td><td valign="top" width="{cell}" style="padding:{_P5};width:{cell - pad}px">')
+    card = cell - pad - 2  # grid cell padding, card border
+
+    def chart(m: re.Match) -> str:
+        body = m.group(2)
+        n = body.count(_BAR_TD)
+        if not n:
+            return m.group(0)
+        before = html[max(0, m.start() - 160): m.start()]
+        inner = card - 2 * _s(12 if "month-wise</div>" in before else 10)  # circle card padding 12px / chart card 10px
+        w = inner // n
+        body = body.replace(_BAR_TD, f'<td valign="bottom" align="center" width="{w}" style="padding:0 {_P2};width:{w - 2 * _s(2)}px">')
+        body = body.replace(_LABEL_TD, f'<td align="center" width="{w}" style=')
+        # the running month / week label (e.g. Nov MTD, WTD W-48): two lines in Outlook only
+        body = re.sub(r'nowrap">(\w{3}) MTD</td>', lambda x: f'nowrap">{x.group(1)}' + MSO_BR + ' MTD</td>', body)
+        body = re.sub(r'nowrap">WTD (W-\d+)</td>', lambda x: 'nowrap">WTD' + MSO_BR + f' {x.group(1)}</td>', body)
+        return f'<table width="{inner}" cellpadding="0" cellspacing="0" style="table-layout:fixed;margin-top:{_s(6):g}px;width:{inner}px">{body}'
+
+    return _CHART.sub(chart, html)
 
 
 def text(v: dict[str, Any], gen: str) -> str:

@@ -74,6 +74,8 @@ export interface OverviewDetail {
   gpsAtZero: number;
   naGps: number;
   penaltyBlocks: number;
+  /** inside the penalty blocks: AMC GPs with MTD availability below the penalty threshold */
+  penaltyBlockGps?: number;
   /** AMC GPs with MTD availability below the penalty threshold (0% included) */
   gpsBelowPenalty: number;
   /** Blocks whose mean AMC GP availability (MTD) is above the healthy threshold */
@@ -706,6 +708,8 @@ export interface TicketReport {
     gpsUnique?: number;
     doneUnique?: number;
     gpsOnTwoTickets?: number;
+    /** the week's GP target of the AMC plan (Planned Date in the week) for the circle(s) shown; null = no plan */
+    weekPlanTarget?: number | null;
     /** the week is over: daily submissions AFTER it on this week's tickets (until afterWeekUntil) */
     submissionsAfterWeek?: number;
     afterWeekUntil?: string | null;
@@ -1291,6 +1295,8 @@ export interface AmcPlanCounts {
   planGps: number;
   withoutPlannedDate: number;
   monthTarget: number;
+  /** management plan of the month (targets file) – reference only, never the target; null = no plan for the month */
+  monthPlanTarget?: number | null;
   mtdTarget: number;
   mtdAchieved: number;
   weekTarget: number;
@@ -1991,7 +1997,8 @@ export interface AdminApi {
   saveOmMailCircle(circleId: string, body: OmMailCircleBody): Promise<OmMailCircle>;
   refreshOmAreaManagers(circleId: string): Promise<{ areaManagers: OmAreaManager[] }>;
   previewOmMail(circleId: string): Promise<{ html: string; subject: string; dataAsOf: string; week: string; sizeBytes: number }>;
-  sendOmTestMail(circleId: string): Promise<{ ok: boolean; status: string; message: string | null; to: string }>;
+  /** test mail to one address; `to` blank / missing = the signed-in admin's own address */
+  sendOmTestMail(circleId: string, to?: string): Promise<{ ok: boolean; status: string; message: string | null; to: string }>;
   sendOmMailNow(circleId?: string): Promise<{ ok: boolean; status: string; message: string | null; sent: number; failed: number; skipped: number }>;
   testOmConnection(): Promise<{ ok: boolean; message: string }>;
   listOmDeliveries(q: { status?: string; circle?: string; kind?: string; q?: string; page?: number }): Promise<OmDeliveryPage>;
@@ -2136,6 +2143,8 @@ export interface TicketPeopleTotals {
   frtTickets: number;
   total: number;
   worked: number;
+  /** every AM / FE / FRT team in the Escalation Matrix (circle filter or the user's circles); null = no matrix uploaded */
+  matrix?: { am: number; fe: number; frt: number } | null;
 }
 
 /** Admin Tickets – "Tickets in Progress": a ticket someone works on – who, what was done, where its GPs wait */

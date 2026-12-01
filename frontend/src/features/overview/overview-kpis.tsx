@@ -222,7 +222,17 @@ export function OverviewKpis({ s, states, asOf, loading }: { s?: Detail; states?
           info={`Blocks whose average AMC GP month-to-date availability is below ${THRESHOLDS.penalty}% (workbook definition "Penalty Prone Blocks <${THRESHOLDS.penalty}%").`}
           value={formatCount(s?.penaltyBlocks)}
           unit="Blocks"
-          caption={byState((d) => d.penaltyBlocks)}
+          caption={
+            <>
+              {byState((d) => d.penaltyBlocks)}
+              {s?.penaltyBlockGps != null && (
+                // light and small: the GPs below the threshold inside these blocks
+                <span className="mt-0.5 block text-[0.6875rem] font-normal text-subtle-foreground" title={`AMC GPs with month-to-date availability below ${THRESHOLDS.penalty}% inside these blocks`}>
+                  {formatCount(s.penaltyBlockGps)} GPs &lt;{THRESHOLDS.penalty}% in these blocks
+                </span>
+              )}
+            </>
+          }
           href={listHref("penalty-blocks")}
           linkLabel={KPI_LISTS["penalty-blocks"].linkLabel}
         />
