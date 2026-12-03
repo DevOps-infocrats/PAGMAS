@@ -35,7 +35,7 @@ def test_area_manager_shares_with_cbh_and_sme(client, org, mail):  # noqa: F811
     assert ok.json()["emailQueued"] == 2 and sorted(m["To"] for m in mail.sent) == sorted([CBH_MAIL, SME[0]])
     for m in mail.sent:
         html = m.get_body(("html",)).get_content()
-        assert "10 GPs ready for letter – please follow up" in html and "shared the latest status" in html and m["Subject"].startswith(f"[{d['code']}] Shared by")
+        assert "10 GPs ready for letter – please follow up" in html and "shared the latest status" in html and m["Subject"].startswith((f"[{d['code']}] Shared by", f"[{d['code']}-SME-01] Shared by"))
         att = [p for p in m.walk() if p.get_filename()]
         assert len(att) == 1 and att[0].get_filename().endswith(".xlsx")
         rows = CalamineWorkbook.from_filelike(io.BytesIO(att[0].get_payload(decode=True))).get_sheet_by_name("GP Task").to_python()

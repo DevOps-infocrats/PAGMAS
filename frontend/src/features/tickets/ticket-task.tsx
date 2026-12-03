@@ -369,7 +369,7 @@ export function TaskPanel({ t, admin, onChanged }: { t: TicketDetail; admin: boo
                 {frtScope.fes.length > 0 && <> · FE {frtScope.fes.join(", ")}</>} · Area Manager{" "}
               </>
             )}
-            {smeView && <>Ticket {t.code} · Area Manager </>}
+            {smeView && <>Ticket {t.myUnit?.code ?? t.code} · Area Manager </>}
             <b className="font-semibold text-foreground">{task.areaManager}</b>
             {task.gpSource === "NO_AM" && <> (acting AM – GPs without an Area Manager in the Escalation Matrix)</>}
             {task.gpSource === "AM+NO_AM" && <> (with the GPs without an Area Manager)</>}

@@ -432,7 +432,10 @@ function CaseRowView({ c, onOpen }: { c: NdCaseRow; onOpen: (id: number) => void
         {c.ref}
         {c.round > 1 && <span className="ml-1 text-[0.6875rem] font-medium text-muted-foreground">round {c.round}</span>}
       </td>
-      <td className="whitespace-nowrap px-3 py-2.5">{c.ticketCode}</td>
+      <td className="whitespace-nowrap px-3 py-2.5">
+        {c.unit ?? c.ticketCode}
+        {c.unit && <span className="block text-[0.6875rem] text-muted-foreground">AM: {c.ticketCode}</span>}
+      </td>
       <td className="whitespace-nowrap px-3 py-2.5 font-medium">{c.gpCode}</td>
       <td className="px-3 py-2.5">{c.gpName ?? "—"}</td>
       <td className="px-3 py-2.5 text-muted-foreground">{c.block ?? "—"}</td>
@@ -583,8 +586,9 @@ function CaseDetail({ id, tick, onChanged }: { id: number; tick: number; onChang
         <p className="text-[0.8125rem] text-muted-foreground">
           GP <b className="font-semibold text-foreground">{d.gp.gpCode} – {d.gp.gpName}</b> · FE {c.fe ?? "—"} · AM {d.ticket.areaManager ?? "—"} ·{" "}
           <Link href={`/dashboard/tickets/user?ticket=${d.ticket.id}`} className="font-medium text-primary hover:underline">
-            {d.ticket.code}
+            {c.unit ?? d.ticket.code}
           </Link>
+          {c.unit && <> (AM: {d.ticket.code})</>}
         </p>
         <ActionPanel d={d} onChanged={onChanged} compact />
       </Card>

@@ -288,7 +288,7 @@ def _s2(cs: list[Circle]) -> str:
             ("AMC GPs (Total)", _of(a["gps"], a["gpsScope"]), f"{pct(a['pct'])} of revised", ""),
             ("Incremental GPs", n(a["incremental"]), "", ""),
             ("Scope Fibre (RKM)", n(a["rkmScope"]), "", ""),
-            ("AMC Fibre (RKM)", n(a["rkm"]), f"{pct(a['rkmPct'])} of scope", ""),
+            ("AMC Fibre (RKM)", n(a["rkm"]), "", ""),
         ]) + _sub("AMC GPs – month-wise") + _columns(a["months"], c, lt)))
     return _grid(cards)
 
@@ -355,7 +355,7 @@ def _s4(cs: list[Circle]) -> str:
     for v, c, _lt in cs:
         u = v["uptime"]
         cards.append(_card(_e(v["circle"]), c, _rows([
-            ("GPs above 98%", n(u["above98"]), f"{pct(u['above98Pct'])} of AMC", ""),
+            ("GPs above 98%", n(u["above98"]), f"{pct(u['above98Pct'])} of reporting", ""),
             ("GPs &lt;90% in penalty blocks", _of(u["below90"], u["penaltyGps"]), f"in {n(u['penaltyBlocks'])} blocks &lt;90%", BAD if u["below90"] else GOOD),
             ("GPs at 0%", n(u["atZero"]), "", BAD if u["atZero"] else GOOD),
             ("Penalty blocks", n(u["penaltyBlocks"]), "", BAD if u["penaltyBlocks"] else GOOD),
@@ -543,7 +543,7 @@ def _dashboard(views: list[dict[str, Any]], gen: str, width: int, logo_src: str)
     s5 = _section(5, "Field Force", "FRT deployment", _s5(cs))
     s6 = _section("r", "Remarks & Open Points", "As updated by the circle teams", _s6(cs))
     defs = [
-        f"<b>One-time up</b> – GPs with uptime &gt; 0 on at least one day ({_e(o0['range'])} vs {_e(o0['previousRange'])}).",
+        f"<b>One-time up</b> – {_e(o0['definition'])}",
         "<b>Penalty blocks</b> – blocks whose mean AMC uptime is below 90%; GPs &lt;90% are counted inside these blocks.",
         "<b>WTD</b> – week to date: the week is still running and the figures update with every upload.",
     ]
@@ -674,10 +674,14 @@ def _fixed_widths(html: str) -> str:
         before = html[max(0, m.start() - 160): m.start()]
         inner = card - 2 * _s(12 if "month-wise</div>" in before else 10)  # circle card padding 12px / chart card 10px
         w = inner // n
-        body = body.replace(_BAR_TD, f'<td valign="bottom" align="center" width="{w}" style="padding:0 {_P2};width:{w - 2 * _s(2)}px">')
+        many = n > 6  # early in a month the last full month and the running month both show: 7 narrow columns
+        side = 1 if many else _s(2)
+        body = body.replace(_BAR_TD, f'<td valign="bottom" align="center" width="{w}" style="padding:0 {side:g}px;width:{w - 2 * side:g}px">')
+        if many:
+            body = body.replace("font-size:10px;font-weight:", "font-size:8px;font-weight:")
         body = body.replace(_LABEL_TD, f'<td align="center" width="{w}" style=')
-        # the running month / week label (e.g. Nov MTD, WTD W-48): two lines in Outlook only
-        body = re.sub(r'nowrap">(\w{3}) MTD</td>', lambda x: f'nowrap">{x.group(1)}' + MSO_BR + ' MTD</td>', body)
+        # the running month / week label (e.g. Nov MTD, WTD W-48): two lines in Outlook only (7 columns: everywhere)
+        body = re.sub(r'nowrap">(\w{3}) MTD</td>', lambda x: f'nowrap">{x.group(1)}' + ("<br>" if many else MSO_BR + " ") + 'MTD</td>', body)
         body = re.sub(r'nowrap">WTD (W-\d+)</td>', lambda x: 'nowrap">WTD' + MSO_BR + f' {x.group(1)}</td>', body)
         return f'<table width="{inner}" cellpadding="0" cellspacing="0" style="table-layout:fixed;margin-top:{_s(6):g}px;width:{inner}px">{body}'
 
@@ -698,7 +702,7 @@ def text(v: dict[str, Any], gen: str) -> str:
         f"  Route km:    {n(h['rkm'])} RKM ({pct(h['rkmPct'])} of route km)",
         "2 · AMC Status",
         f"  AMC GPs:     {n(a['gps'])} / {n(a['gpsScope'])} ({pct(a['pct'])}) · incremental {n(a['incremental'])}",
-        f"  Fibre:       scope {n(a['rkmScope'])} RKM · AMC {n(a['rkm'])} RKM ({pct(a['rkmPct'])})",
+        f"  Fibre:       scope {n(a['rkmScope'])} RKM · AMC {n(a['rkm'])} RKM",
         "  Month-wise:  " + " · ".join(f"{x['label']} {n(x['value'])}" for x in a["months"]),
         "3 · One-Time Up GPs & Target",
         f"  Target {n(o['target'])} · achievement {pct(o['pct'])} · gap {n(o['gap'])}",

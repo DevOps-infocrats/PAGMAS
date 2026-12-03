@@ -94,6 +94,7 @@ const dayText = (c: Person["days"][string]) =>
 
 function ReportContent() {
   const [week, setWeek] = useState<string | undefined>();
+  const [month, setMonth] = useState<string | undefined>(); // a whole month instead of one week
   const [circle, setCircle] = useState(ALL);
   const [tab, setTab] = useState<Tab>("AM"); // the team tracker's role (also picked from the "Tickets for" cards)
   // the section tab – kept in the address (?tab=…) so a refresh or a shared link opens the same one
@@ -117,7 +118,7 @@ function ReportContent() {
       /* the tab still switches */
     }
   };
-  const q = useApiQuery(IS_LIVE ? `ticket-report:${week ?? ""}:${circle}` : null, () => ticketApi.getTicketReport({ week, circle: circle === ALL ? undefined : circle }));
+  const q = useApiQuery(IS_LIVE ? `ticket-report:${month ?? ""}:${week ?? ""}:${circle}` : null, () => ticketApi.getTicketReport({ week: month ? undefined : week, month, circle: circle === ALL ? undefined : circle }));
   const [busy, setBusy] = useState(false);
   const [dlError, setDlError] = useState<string | null>(null);
   const r = q.data;
@@ -128,7 +129,8 @@ function ReportContent() {
     setDlError(null);
     try {
       const params = new URLSearchParams();
-      if (r?.week) params.set("week", r.week.code);
+      if (r?.month) params.set("month", r.month);
+      else if (r?.week) params.set("week", r.week.code);
       if (circle !== ALL) params.set("circle", circle);
       const res = await fetch(`${API_BASE}/tickets/report.xlsx?${params}`, { credentials: "same-origin", cache: "no-store" });
       if (!res.ok) throw new Error(`Excel download failed (${res.status})`);
@@ -178,11 +180,24 @@ function ReportContent() {
       {r?.week && r.cards && (
         <div className="space-y-5">
           <Card className="flex flex-wrap items-center gap-3 p-4">
+            <span className="text-[0.8125rem] font-semibold text-subheading">Month</span>
+            <Select
+              ariaLabel="Ticket month"
+              value={r.month ?? ALL}
+              onValueChange={(v) => setMonth(v === ALL ? undefined : v)}
+              options={[{ value: ALL, label: "By week" }, ...(r.months ?? []).map((m) => ({ value: m.id, label: `${m.label} · ${m.tickets} ticket${m.tickets === 1 ? "" : "s"}` }))]}
+              className="min-w-[11rem]"
+            />
             <span className="text-[0.8125rem] font-semibold text-subheading">Week</span>
             <Select
+              key={r.month ?? "week"}
               ariaLabel="Ticket week"
-              value={r.week.code}
-              onValueChange={(v) => setWeek(v)}
+              value={r.month ? undefined : r.week.code}
+              placeholder="All weeks of the month"
+              onValueChange={(v) => {
+                setMonth(undefined);
+                setWeek(v);
+              }}
               options={r.weeks.map((w) => ({ value: w.code, label: `${w.code} · ${fmtDate(w.start)} – ${fmtDate(w.end)} · ${w.tickets} ticket${w.tickets === 1 ? "" : "s"}` }))}
               className="min-w-[17rem]"
             />
@@ -195,7 +210,9 @@ function ReportContent() {
               className="min-w-[11rem]"
             />
             <span className="text-[0.75rem] text-muted-foreground">
-              Saturday {fmtDate(r.week.start)} – Friday {fmtDate(r.week.end)}
+              {r.month ? "Whole month " : ""}
+              {fmtDate(r.week.start)} – {fmtDate(r.week.end)}
+              {r.month ? " – “week” on this page then means the month" : ""}
             </span>
           </Card>
 
@@ -206,8 +223,8 @@ function ReportContent() {
               <MiniKpi
                 icon={Target}
                 tone="var(--series-7)"
-                label="Total GP Target for the Week"
-                info={`GP target of the week = GPs whose Planned Date falls in ${r.week.code} (AMC Conversion plan of the master data, as on the AMC Conversion page). Below it: the GPs in this week's tickets – each GP once (a GP on two tickets of the week is counted once).`}
+                label={r.month ? "Total GP Target for the Month" : "Total GP Target for the Week"}
+                info={r.month ? `GPs whose Planned Date falls in ${r.week.code}. Below it: the GPs in the month's tickets – each GP once.` : `GP target of the week = GPs of ${r.week.code} by the Week column of the Excel (the AMC Conversion page counts its own 7-day week). Below it: the GPs in this week's tickets – each GP once (a GP on two tickets of the week is counted once).`}
                 value={formatCount(r.cards.weekPlanTarget)}
                 unit="GPs"
                 caption={
@@ -223,15 +240,15 @@ function ReportContent() {
               <MiniKpi
                 icon={Target}
                 tone="var(--series-7)"
-                label="Total GP Target for the Week"
+                label={r.month ? "Total GP Target for the Month" : "Total GP Target for the Week"}
                 info="GPs in this week's tickets – each GP once (a GP on two tickets of the week is counted once)"
                 value={formatCount(r.cards.gpsUnique ?? r.cards.gps)}
                 unit="GPs"
                 caption={r.cards.gpsOnTwoTickets ? `${formatCount(r.cards.gpsOnTwoTickets)} GPs are on two tickets – counted once` : undefined}
               />
             )}
-            <MiniKpi icon={CheckCircle2} tone="var(--good)" label="Ready for Letter Submitted" info="GPs of this week's tickets that are achieved – ready for the letter submission (each GP once)" value={formatCount(r.cards.doneUnique ?? r.cards.done)} unit="GPs" />
-            <MiniKpi icon={CalendarCheck} tone="var(--series-3)" label="AMC converted" info="GPs of this week's tickets recorded as AMC converted by the COH" value={formatCount(r.cards.amcConverted)} unit="GPs" />
+            <MiniKpi icon={CheckCircle2} tone="var(--good)" label="Ready for Letter Submitted" info="GPs achieved by the work on these tickets – ready for the letter submission (each GP once). GPs whose AMC was already done in the Excel are in AMC converted." value={formatCount(r.cards.doneOnTicket ?? r.cards.doneUnique ?? r.cards.done)} unit="GPs" />
+            <MiniKpi icon={CalendarCheck} tone="var(--series-3)" label="AMC converted" info="GPs of these tickets with the AMC done: already in the Excel when the ticket was made, or recorded by the COH (each GP once)" value={formatCount(r.cards.amcExcel != null ? r.cards.amcExcel + (r.cards.amcByCoh ?? 0) : r.cards.amcConverted)} unit="GPs" caption={r.cards.amcExcel != null ? `${formatCount(r.cards.amcExcel)} from Excel · ${formatCount(r.cards.amcByCoh ?? 0)} by COH` : undefined} />
             <MiniKpi icon={Ban} tone="var(--warning)" label="Non-Doable" info="Non-Doable cases on this week's tickets" value={formatCount(r.cards.nonDoable)} unit="cases" caption={r.cards.nonDoableApproved ? `${r.cards.nonDoableApproved} approved` : undefined} />
             <MiniKpi
               icon={Send}
@@ -242,7 +259,7 @@ function ReportContent() {
               unit={inWeek ? "people" : "submissions"}
               caption={
                 inWeek
-                  ? `${formatCount(r.cards.submissions)} submissions this week`
+                  ? `${formatCount(r.cards.submissions)} submissions this ${r.month ? "month" : "week"}`
                   : r.cards.submissionsAfterWeek
                     ? `in the week · + ${formatCount(r.cards.submissionsAfterWeek)} after the week${r.cards.afterWeekUntil ? ` (till ${fmtDate(r.cards.afterWeekUntil)})` : ""}`
                     : undefined
@@ -316,19 +333,19 @@ function RoleTickets({ r, active, onPick }: { r: TicketReport; active: Tab; onPi
       {TABS.map((t) => {
         const x = r.roles.find((y) => y.role === t);
         const people = x?.people ?? 0;
-        const tickets = x?.tickets ?? 0;
+        const tickets = x?.generated ?? x?.tickets ?? 0; // the same tickets as on Admin Tickets
         return (
           <MiniKpi
             key={t}
             icon={Ticket}
             tone={tone[t]}
             label={`Tickets generated for ${t}`}
-            info={`How many ${t === "AM" ? "Area Managers" : t === "FE" ? "Field Engineers" : "FRT teams"} got tickets this week (each counted once), on how many tickets and GPs. Click to see each of them in the team tracker.`}
-            value={formatCount(people)}
-            unit={noun[t][people === 1 ? 0 : 1]}
+            info={`${t} tickets generated (as on Admin Tickets${t === "AM" ? "; tickets without an Area Manager are not counted here" : t === "FRT" ? "; one per GP of an FRT team" : "; one per Field Engineer on each AM ticket"}), for how many ${t === "AM" ? "Area Managers" : t === "FE" ? "Field Engineers" : "FRT teams"} (each counted once) and GPs. Click to see each of them in the team tracker.`}
+            value={formatCount(tickets)}
+            unit={tickets === 1 ? "ticket" : "tickets"}
             caption={
               <>
-                on {formatCount(tickets)} ticket{tickets === 1 ? "" : "s"} · {formatCount(x?.gps ?? 0)} GPs
+                for {formatCount(people)} {noun[t][people === 1 ? 0 : 1]} · {formatCount(x?.gps ?? 0)} GPs
                 {t === "FRT" ? ` · ${formatCount(x?.withAccount ?? 0)} with login, ${formatCount(x?.withoutAccount ?? 0)} without` : ""}
               </>
             }
@@ -800,7 +817,7 @@ function Dot({ kind, title, today = false }: { kind: DotKind; title?: string; to
 /** The week in 7 dots (Saturday → Friday); hover = what happened that day. */
 function WeekDots({ p, days, today }: { p: Person; days: Day[]; today: string }) {
   return (
-    <span className="inline-flex items-center gap-1">
+    <span className={cn("inline-flex items-center gap-1", days.length > 10 && "max-w-[11rem] flex-wrap")}>
       {days.map((d) => {
         const c = p.days[d.date];
         const label = `${dayHead(d.date).wd} ${fmtDate(d.date)}`;
@@ -947,8 +964,9 @@ function PendingTable({ rows, overdueDays }: { rows: PendingItem[]; overdueDays:
               </td>
               <td className="px-2 py-2">
                 <Link href={`/dashboard/tickets/admin?ticket=${it.ticketId}`} className="font-medium text-primary hover:underline">
-                  {it.ticket ?? `#${it.ticketId}`}
+                  {it.unit ?? it.ticket ?? `#${it.ticketId}`}
                 </Link>
+                {it.unit && <span className="block text-[0.6875rem] text-muted-foreground">AM: {it.ticket ?? `#${it.ticketId}`}</span>}
                 {(it.tickets?.length ?? 0) > 1 && (
                   <span className="ml-1 text-[0.6875rem] text-muted-foreground" title={`This GP is on ${it.tickets?.length} tickets of the week: ${it.tickets?.join(", ")}`}>
                     +{(it.tickets?.length ?? 1) - 1}
@@ -1142,8 +1160,9 @@ function Returns({ r }: { r: TicketReport }) {
                 </td>
                 <td className="whitespace-nowrap px-4 py-2">
                   <Link href={`/dashboard/tickets/admin?ticket=${x.ticketId}`} className="font-medium text-primary hover:underline">
-                    {x.ticket ?? `#${x.ticketId}`}
+                    {x.unit ?? x.ticket ?? `#${x.ticketId}`}
                   </Link>
+                  {x.unit && <span className="block text-[0.6875rem] font-normal text-muted-foreground">AM: {x.ticket}</span>}
                 </td>
                 <td className="whitespace-nowrap px-4 py-2">
                   {x.by ?? "—"} {x.byRole && <span className="rounded bg-muted px-1 py-0.5 text-[0.65625rem] font-semibold text-muted-foreground">{x.byRole}</span>}
@@ -1208,8 +1227,9 @@ function Completed({ r }: { r: TicketReport }) {
                 </td>
                 <td className="px-4 py-2">
                   <Link href={`/dashboard/tickets/admin?ticket=${c.ticketId}`} className="font-medium text-primary hover:underline">
-                    {c.ticket ?? `#${c.ticketId}`}
+                    {c.unit ?? c.ticket ?? `#${c.ticketId}`}
                   </Link>
+                  {c.unit && <span className="block text-[0.6875rem] font-normal text-muted-foreground">AM: {c.ticket}</span>}
                 </td>
                 <td className="px-4 py-2 text-[0.8125rem]">
                   {c.by ?? "—"} {c.byRole && <span className="rounded bg-muted px-1.5 py-0.5 text-[0.6875rem] font-semibold text-muted-foreground">{c.byRole}</span>}
@@ -1306,8 +1326,9 @@ function Reviewers({ r }: { r: TicketReport }) {
                     </td>
                     <td className="whitespace-nowrap px-4 py-2">
                       <Link href={`/dashboard/tickets/admin?ticket=${s.ticketId}`} className="font-medium text-primary hover:underline">
-                        {s.ticket ?? `#${s.ticketId}`}
+                        {s.unit ?? s.ticket ?? `#${s.ticketId}`}
                       </Link>
+                      {s.unit && <span className="block text-[0.6875rem] font-normal text-muted-foreground">AM: {s.ticket}</span>}
                     </td>
                     <td className="whitespace-nowrap px-4 py-2 text-[0.8125rem]">{s.by ?? "—"}</td>
                     <td className="max-w-[16rem] truncate px-4 py-2 text-[0.8125rem] text-muted-foreground" title={s.remark ?? ""}>

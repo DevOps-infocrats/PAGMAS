@@ -30,7 +30,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import Ticket, TicketAttachment, TicketEvent, TicketGpForward, TicketNotification, TicketProgress, TicketRecipient, TicketSubmission, TicketTask, TicketTaskGp, User
+from ..models import Ticket, TicketAttachment, TicketEvent, TicketGpForward, TicketMonth, TicketNotification, TicketProgress, TicketRecipient, TicketSubmission, TicketTask, TicketTaskGp, User
 from ..security.deps import CurrentUser
 from . import files, review
 
@@ -190,7 +190,7 @@ def kpis(db: Session, assignee_id: int | None = None, circles: frozenset[str] | 
     if circles is not None:
         q = q.where(in_circles(circles))
     if filters:
-        q = _filtered(q, assignee_id=assignee_id, **filters)
+        q = _filtered(q, assignee_id=assignee_id, **_with_month(db, filters))
     c = {s: 0 for s in STATUSES} | dict(db.execute(q).all())
     total = sum(c.values())
     return {
@@ -226,6 +226,7 @@ def list_tickets(
     week: str | None = None,
     gp: str | None = None,
     progress_date: dt.date | None = None,
+    month: str | None = None,
     page: int = 1,
     page_size: int = 20,
     circles: frozenset[str] | None = None,
@@ -236,7 +237,7 @@ def list_tickets(
     if circles is not None:  # Admin Tickets of a role: only the tickets of their circles
         q = q.where(in_circles(circles))
     q = _filtered(q, assignee_id=assignee_id, search=search, status=status, priority=priority, date_from=date_from, date_to=date_to,
-                  circle=circle, area_manager=area_manager, week=week, gp=gp, progress_date=progress_date)
+                  circle=circle, area_manager=area_manager, week=week, gp=gp, progress_date=progress_date, month_ids=_month_ids(db, month))
     total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
     rows = db.scalars(q.order_by(Ticket.created_at.desc(), Ticket.id.desc()).offset((page - 1) * page_size).limit(page_size)).all()
     ids = [t.id for t in rows]
@@ -261,6 +262,19 @@ def list_tickets(
     return {"items": items, "total": total, "page": page, "pageSize": page_size}
 
 
+def _month_ids(db: Session, month: str | None) -> list[int] | None:
+    from .period import ticket_months
+
+    return [t for t, m in ticket_months(db).items() if m == month] if month else None
+
+
+def _with_month(db: Session, filters: dict[str, Any]) -> dict[str, Any]:
+    """The list filters with `month` as the tickets of that month."""
+    f = dict(filters)
+    month = f.pop("month", None)
+    return f | {"month_ids": _month_ids(db, month)} if month else f
+
+
 def _filtered(
     q,
     *,
@@ -275,6 +289,7 @@ def _filtered(
     week: str | None = None,
     gp: str | None = None,
     progress_date: dt.date | None = None,
+    month_ids: list[int] | None = None,
 ):
     """The ticket list filters on a query of Ticket (the list, its KPIs and its GP categories use the same rules)."""
     if circle and circle.strip():
@@ -284,6 +299,8 @@ def _filtered(
         q = q.where(Ticket.id.in_(select(TicketTask.ticket_id).where(TicketTask.am_name == area_manager.strip())))
     if week:
         q = q.where(Ticket.id.in_(select(TicketTask.ticket_id).where(TicketTask.week_code == week)))
+    if month_ids is not None:
+        q = q.where(Ticket.id.in_(month_ids))
     if gp and gp.strip():
         term = f"%{gp.strip().lower()}%"
         q = q.where(Ticket.id.in_(select(TicketTaskGp.ticket_id).where(or_(func.lower(TicketTaskGp.gp_code).like(term), func.lower(TicketTaskGp.gp_name).like(term)))))
@@ -315,7 +332,7 @@ def filtered_ids(db: Session, circles: frozenset[str] | None, filters: dict[str,
     q = select(Ticket.id).where(live())
     if circles is not None:
         q = q.where(in_circles(circles))
-    return frozenset(db.scalars(_filtered(q, **filters)))
+    return frozenset(db.scalars(_filtered(q, **_with_month(db, filters))))
 
 
 def my_weeks(db: Session, user_id: int) -> dict[str, Any]:
@@ -346,12 +363,21 @@ def filter_options(db: Session, limit: frozenset[str] | None = None) -> dict[str
         circles = {c.strip().title() for c in db.scalars(select(TicketTaskGp.circle).where(TicketTaskGp.ticket_id.in_(own)).distinct()) if c and " ".join(c.split()).lower() in limit}
         circles |= {c.strip().title() for c in db.scalars(select(Ticket.circle).where(Ticket.id.in_(own))) if c and " ".join(c.split()).lower() in limit}
     ams_q = select(TicketTask.am_name).where(TicketTask.ticket_id.not_in(gone))
-    weeks_q = select(TicketTask.week_code).where(TicketTask.ticket_id.not_in(gone))
+    weeks_q = select(TicketTask.week_code, func.max(TicketTask.week_start)).where(TicketTask.ticket_id.not_in(gone)).group_by(TicketTask.week_code)
     if own is not None:
         ams_q, weeks_q = ams_q.where(TicketTask.ticket_id.in_(own)), weeks_q.where(TicketTask.ticket_id.in_(own))
     ams = sorted({a for a in db.scalars(ams_q.distinct()) if a})
-    weeks = sorted({w for w in db.scalars(weeks_q.distinct()) if w}, key=lambda w: int(w[2:]) if w[2:].isdigit() else 0, reverse=True)
-    return {"circles": sorted(circles), "areaManagers": ams, "weeks": weeks}
+    weeks = [w for w, _start in sorted(db.execute(weeks_q).all(), key=lambda r: r[1], reverse=True) if w]  # newest first, also across the year end
+    from .period import label, ticket_months
+
+    own_ids = None if own is None else set(db.scalars(own))
+    code_of = dict(db.execute(select(TicketTask.ticket_id, TicketTask.week_code)).all())
+    by_month: dict[str, set[str]] = {}
+    for tid, m in ticket_months(db).items():
+        if own_ids is None or tid in own_ids:
+            by_month.setdefault(m, set()).add(code_of[tid])
+    months = [{"id": m, "label": label(m), "weeks": [w for w in weeks if w in by_month[m]]} for m in sorted(by_month, reverse=True)]
+    return {"circles": sorted(circles), "areaManagers": ams, "weeks": weeks, "months": months}
 
 
 def summary_json(t: Ticket) -> dict[str, Any]:
@@ -680,12 +706,15 @@ def generate(
     week: str,
     task: bool,
     send_email: bool,
+    month: str | None = None,
 ) -> list[Ticket]:
     """Generate Ticket with recipients. Normal ticket: one ticket for everyone selected. GP-wise task: one ticket (and
     one workbook) per selected Area Manager, each with only that AM's GPs; the selected Field Engineers of that AM are on
     the same ticket, each with their own workbook and only the GPs mapped to them. Field Engineers whose Area Manager
     is not selected get one ticket per Area Manager with only their GPs. The CBH / SME / other user selected follow
-    every ticket. All tickets are created together or none (a failing one rolls the whole batch back)."""
+    every ticket. All tickets are created together or none (a failing one rolls the whole batch back).
+    `month` ("2026-12", GP-wise task only): the same weekly tickets for every week of the month in one batch – only weeks
+    (and Field Engineers) with a GP that has no ticket yet (app.tickets.period). `week` is then only used for names."""
     from . import directory
     from . import task as tasks
 
@@ -744,10 +773,20 @@ def generate(
         if not any(r.user for r in group):
             raise TicketError(422, "None of the selected recipients has a dashboard account – turn on 'Send Email Notification' or select a registered user")
 
+    batch: list[tuple[Any, tuple[Rcpt, list[Rcpt], list[Rcpt] | None]]] = [(None, g) for g in groups]
+    if month is not None and task:
+        batch = _month_batch(db, store, chosen, month, groups)
+        if not batch:
+            db.rollback()
+            raise TicketError(422, "Nothing to generate for this month – no GP is planned for the selected people, or every planned GP already has a ticket")
+
+    elif task:
+        batch = _week_batch(db, store, chosen, week, groups)
+
     made: list[Ticket] = []
     folders: list[int] = []  # ticket ids whose workbook folder is removed again if the batch fails
     try:
-        for lead, group, only in groups:
+        for per, (lead, group, only) in batch:
             t = Ticket(
                 subject=subject.strip(), description=description.strip(), priority=priority, status="OPEN",
                 assignee_id=lead.user.id if lead.user else None, assignee_name=lead.user.name if lead.user else lead.name, assignee_email=lead.user.email if lead.user else lead.email,
@@ -758,6 +797,8 @@ def generate(
             t.code = code_of(t.id)
             made.append(t)
             folders.append(t.id)
+            if month is not None and task:
+                db.add(TicketMonth(ticket_id=t.id, month=month))
             for r in group:
                 work = (r.role in ("AM", "FE")) if task else True
                 db.add(
@@ -774,10 +815,10 @@ def generate(
                     if lead.role == "AM":
                         made_task = tasks.attach(
                             db, store, t, tasks.NO_AM if lead.typed else lead.name, week, chosen, lead.email, None,
-                            with_no_am=lead.with_no_am, acting=lead.name if lead.typed else None, typed_fe=typed_fe,
+                            with_no_am=lead.with_no_am, acting=lead.name if lead.typed else None, typed_fe=typed_fe, period=per,
                         )
                     else:  # Field Engineers without their Area Manager on the ticket: only their GPs
-                        made_task = tasks.attach(db, store, t, am_name, week, chosen, None, [f.scope() for f in only] if only else None)
+                        made_task = tasks.attach(db, store, t, am_name, week, chosen, None, [f.scope() for f in only] if only else None, period=per)
                 except tasks.TaskError as exc:
                     raise TicketError(exc.status, exc.message) from None
                 # every ticket of the batch names its own AM / FEs and week (never the subject typed for the first AM)
@@ -789,7 +830,7 @@ def generate(
                     fe_parts.append(f"FE {f.name} {k}")
                 fe_note = f" · {', '.join(fe_parts)} GPs" if fe_parts else ""
                 src = {"NO_AM": f" (acting Area Manager for the GPs of {chosen} without an Area Manager)", "AM+NO_AM": f" (with the GPs of {chosen} without an Area Manager)"}.get(made_task.gp_source or "", "")
-                _event(db, t, admin, "TASK", None, None, f"GP-wise task: {made_task.am_name}{src} · {chosen} · Week {made_task.week_code[2:]} · {len(rows)} GPs{fe_note} · assignment workbook attached")
+                _event(db, t, admin, "TASK", None, None, f"GP-wise task: {made_task.am_name}{src} · {chosen} · Week {made_task.week_code[2:]} · {len(rows)} GPs{fe_note} · assignment workbook attached" + (f" · whole month {month}" if month is not None else ""))
                 _frt_on(db, t, admin, priority)
             who = ", ".join(f"{directory.ROLE_LABEL[r.role]} {r.name}" + (" (typed by admin)" if r.typed else "") for r in group)
             _event(db, t, admin, "CREATED", None, "OPEN", f"{chosen} · sent to {who} · priority {PRIORITY_LABEL[priority]} · e-mail {'on' if send_email else 'off'}")
@@ -808,6 +849,63 @@ def generate(
             shutil.rmtree(get_settings().ticket_dir / str(tid), ignore_errors=True)
         raise
     return made
+
+
+def _month_batch(db: Session, store: Any, circle: str, month: str, groups: list[tuple[Rcpt, list[Rcpt], list[Rcpt] | None]]) -> list[tuple[Any, tuple[Rcpt, list[Rcpt], list[Rcpt] | None]]]:
+    """Whole month: (period, group) of every ticket to make, week by week. A week without a GP for the group is left
+    out, and in a week only the Field Engineers with a GP in it are on the ticket (no empty tickets)."""
+    from . import period as periods
+    from . import task as tasks
+
+    periods.lock(db, month)
+    out = []
+    for p in periods.periods(db, store, month):
+        for lead, group, only in groups:
+            try:
+                if lead.role == "AM":
+                    rows = tasks.preview(store, tasks.NO_AM if lead.typed else lead.name, p.week.code, circle, with_no_am=lead.with_no_am, period=p)
+                else:
+                    rows = tasks.preview(store, lead.am, p.week.code, circle, [f.scope() for f in only] if only else None, period=p)
+            except tasks.TaskError as exc:
+                raise TicketError(exc.status, exc.message) from None
+            if not rows:
+                continue
+            owners = {tasks.fe_key(r["feName"], r["feEmail"]) for r in rows if r["feName"]}
+
+            def has_gp(r: Rcpt) -> bool:
+                return any(not x["feName"] for x in rows) if r.typed else tasks.fe_key(r.name, r.fe_mail) in owners  # noqa: B023
+
+            keep = [r for r in group if r.role != "FE" or has_gp(r)]
+            if lead.role == "AM":
+                out.append((p, (lead, keep, None)))
+            else:
+                fes = [r for r in keep if r.role == "FE"]
+                out.append((p, (fes[0], keep, fes)))
+    return out
+
+
+def _week_batch(db: Session, store: Any, circle: str, week: str, groups: list[tuple[Rcpt, list[Rcpt], list[Rcpt] | None]]) -> list[tuple[Any, tuple[Rcpt, list[Rcpt], list[Rcpt] | None]]]:
+    """One week: as always – only the GPs that are already on a whole-month ticket are left out (never two tickets)."""
+    from . import period as periods
+    from . import task as tasks
+    from .plan_changes import month_codes
+
+    taken = month_codes(db)
+    w = store.week(week)
+    p = periods.one_week(store, week, taken) or periods.TaskPeriod(w, w.start, w.end, taken)
+    if not taken:
+        return [(p if p.codes is not None else None, g) for g in groups]
+    free = periods.TaskPeriod(p.week, p.lo, p.hi, codes=p.codes)
+    for lead, _group, only in groups:
+        am = (tasks.NO_AM if lead.typed else lead.name) if lead.role == "AM" else lead.am
+        fes = [f.scope() for f in only] if only else None
+        kw = {"with_no_am": lead.with_no_am} if lead.role == "AM" else {}
+        try:
+            if not tasks.preview(store, am, week, circle, fes, period=p, **kw) and tasks.preview(store, am, week, circle, fes, period=free, **kw):
+                raise TicketError(422, f"Every GP of {lead.name} in Week {week[2:]} already has a ticket (whole month)")
+        except tasks.TaskError as exc:
+            raise TicketError(exc.status, exc.message) from None
+    return [(p, g) for g in groups]
 
 
 def start(db: Session, t: Ticket, user: CurrentUser) -> Ticket:
@@ -1143,6 +1241,18 @@ def ticket_work(db: Session, ticket_ids) -> dict[int, dict[str, Any]]:
         }
         for tid, o in out.items()
     }
+
+
+def no_am_ids(db: Session, ticket_ids) -> dict[int, str]:
+    """GP-wise tickets nobody is the Area Manager of (sent FE-wise, GPs without an AM) -> status: not an AM's ticket."""
+    ids = list(ticket_ids)
+    has = select(TicketRecipient.ticket_id)
+    return dict(
+        db.execute(
+            select(Ticket.id, Ticket.status).join(TicketTask, TicketTask.ticket_id == Ticket.id)
+            .where(Ticket.id.in_(ids), Ticket.id.in_(has), Ticket.id.not_in(has.where(TicketRecipient.role == "AM")))
+        ).all()
+    ) if ids else {}
 
 
 def people_totals(db: Session, ticket_ids) -> dict[str, int]:

@@ -214,7 +214,8 @@ export function GpMonitorView({ category, hrefFor }: { category: GpCategory; hre
                         <ProofList files={r.files} compact emptyText="—" />
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-[0.75rem]">
-                        <span className="font-semibold">{r.categoryTicket ?? r.ticket}</span> <TicketStatusBadge status={r.ticketStatus} />
+                        <span className="font-semibold">{r.unit ?? r.categoryTicket ?? r.ticket}</span> <TicketStatusBadge status={r.ticketStatus} />
+                        {r.unit && <span className="block text-[0.6875rem] text-muted-foreground">AM: {r.categoryTicket ?? r.ticket}</span>}
                         <span className="block text-muted-foreground">
                           {wk(r.week)} · {r.kind === "WEEK" ? "this week" : "pending"}
                           {r.tickets.length > 1 && ` · in ${r.tickets.length} tickets`}
@@ -436,7 +437,8 @@ function GpDetailDialog({ gpCode, onClose }: { gpCode: string | null; onClose: (
                 <Info label="Block Name">{d.block ?? "—"}</Info>
                 <Info label="District">{d.district ?? "—"}</Info>
                 <Info label="Ticket ID">
-                  {d.ticket} <TicketStatusBadge status={d.ticketStatus} />
+                  {d.unit ?? d.ticket} <TicketStatusBadge status={d.ticketStatus} />
+                  {d.unit && <span className="block text-[0.6875rem] text-muted-foreground">AM: {d.ticket}</span>}
                 </Info>
                 <Info label="Assigned Week">
                   {wk(d.week)} ({ticketDay(d.weekStart)} – {ticketDay(d.weekEnd)})
@@ -516,7 +518,8 @@ function GpDetailDialog({ gpCode, onClose }: { gpCode: string | null; onClose: (
                               <span className="block text-[0.6875rem] text-muted-foreground">{h.by}</span>
                             </td>
                             <td className="whitespace-nowrap px-3 py-1.5">
-                              {h.ticket}
+                              {h.unit ?? h.ticket}
+                              {h.unit && <span className="block text-[0.6875rem] text-muted-foreground">AM: {h.ticket}</span>}
                               <span className="block text-[0.6875rem] text-muted-foreground">{wk(h.week)}</span>
                             </td>
                             <td className="px-3 py-1.5">{h.gpCategory ? <GpCategoryBadge code={h.gpCategory} /> : <GpStatusBadge status={h.status} />}</td>

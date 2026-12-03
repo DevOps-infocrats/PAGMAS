@@ -21,7 +21,7 @@ from sqlalchemy import delete, select
 from app.config import get_settings
 from app.db import SessionLocal
 from app.mail import om_service as om
-from app.mail.om_data import Context, circle_view, week_label
+from app.mail.om_data import status_up, Context, circle_view, week_label
 from app.mail.om_html import render, render_all
 from app.models import OmMailCircle, OmMailDelivery, OmMailRun, OmMailSetting
 
@@ -126,6 +126,8 @@ def test_one_time_up_and_amc_targets(ctx, imported):
         o = circle_view(ctx, c["id"])["oneTimeUp"]
         idx = imported.gps.index[imported.gps["circle_id"] == c["id"]]
         expect = int((daily.loc[idx, days].fillna(0) > 0).any(axis=1).sum()) if days else None
+        if (flags := status_up(imported, idx, as_of)) is not None and status_up(imported, idx, as_of.replace(day=1) - dt.timedelta(days=1)) is not None:
+            expect = int(flags.sum())
         assert o["current"] == expect and o["currentLabel"] == f"{as_of:%b} MTD"
         if o["previous"] is not None:
             assert o["delta"] == o["current"] - o["previous"]
@@ -298,6 +300,10 @@ def test_send_now_one_mail_per_enabled_circle_with_to_and_cc(client, ctx, clean_
     assert m["Subject"].startswith(f"Daily {name1}")
     html = m.get_body(("html",)).get_content()
     assert name1 in html and all(n not in html for n in _names(ctx) if n != name1)
+    page = [p for p in m.iter_attachments() if (p.get_filename() or "").endswith(".html")]  # the page as a file to download
+    assert len(page) == 1 and name1 in page[0].get_filename()
+    body = page[0].get_content()
+    assert name1 in body and all(n not in body for n in _names(ctx) if n != name1) and "data:image/png;base64," in body and "cid:" not in body
     item = client.get("/api/v1/mail/om/deliveries").json()["items"][0]
     assert item["status"] == "SENT" and item["kind"] == "MANUAL" and item["cc"] == ["mis@pratap-test.in", "boss@pratap-test.in"] and item["sizeBytes"] > 1000
 
@@ -378,6 +384,8 @@ def test_all_circles_mail_own_recipients_and_never_with_the_circles(client, ctx,
     html = m.get_body(("html",)).get_content()
     assert all(c["name"] in html for c in ctx.circles()) and len(html.encode()) < 100_000
     assert 'src="cid:' in html and any(p.get_content_type() == "image/png" for p in m.walk())  # the logo travels as an inline image
+    page = [p for p in m.iter_attachments() if (p.get_filename() or "").endswith(".html")]
+    assert len(page) == 1 and "All-Circles" in page[0].get_filename() and all(c["name"] in page[0].get_content() for c in ctx.circles())
     item = client.get("/api/v1/mail/om/deliveries", params={"circle": "all"}).json()["items"][0]
     assert item["status"] == "SENT" and item["kind"] == "MANUAL" and item["to"] == ["mgmt@pratap-test.in"]
 
@@ -403,3 +411,58 @@ def test_all_circles_mail_test_schedule_and_off(client, ctx, clean_om, smtp, mon
         assert om.run_due(db) is not None
     sent = all_sent()[before:]
     assert len(sent) == 2 and sum("All Circles" in x["Subject"] for x in sent) == 1  # circle 1 + the All Circles mail
+
+
+def test_amc_months_have_the_last_full_month_early_in_a_month(imported):
+    """The review stops at the last finished week: on 1 Dec it ends in November, and November's column must still show."""
+    import dataclasses
+
+    import pandas as pd
+
+    from app.mail.om_data import Context, circle_view
+
+    ctx = Context.build(imported)
+    day = (imported.data_as_of.replace(day=1) + dt.timedelta(days=32)).replace(day=1)  # the 1st of the next month
+    later = dataclasses.replace(ctx, data_as_of=day)
+    for c in ctx.circles():
+        months = circle_view(later, c["id"])["amc"]["months"]
+        end = day - dt.timedelta(days=1)
+        amc = pd.to_datetime(imported.gps.loc[imported.gps["circle_id"] == c["id"], "amc_date"], errors="coerce")
+        assert (months[-2]["label"], months[-2]["value"]) == (f"{end:%b}", int((amc <= pd.Timestamp(end)).sum()))
+        assert months[-1]["current"] and len({m["label"] for m in months}) == len(months)
+
+
+def test_amc_fibre_is_hoto_km_of_the_amc_gps(imported):
+    import dataclasses
+
+    import pandas as pd
+
+    from app.mail.om_data import Context, circle_view
+
+    g = imported.gps.copy()
+    g["hoto_km"] = 2.0
+    ctx = Context.build(dataclasses.replace(imported, gps=g, _memo={}, _memo_locks={}))
+    none = Context.build(dataclasses.replace(imported, gps=g.assign(hoto_km=None), _memo={}, _memo_locks={}))
+    for c in ctx.circles():
+        v = circle_view(ctx, c["id"])["amc"]
+        assert v["rkm"] == round(2.0 * v["gps"], 2)  # every AMC GP once
+        d = next(x for x in none.overview["stateDetails"] if x["id"] == c["id"])
+        assert circle_view(none, c["id"])["amc"]["rkm"] == d["amcRkm"]  # a file without the column: as before
+    assert pd.notna(g["hoto_km"]).all()
+
+
+def test_one_time_up_counts_any_status_text(imported):
+    import dataclasses
+
+    from app.mail.om_data import Context, circle_view
+
+    this, last = imported.data_as_of.month, (imported.data_as_of.replace(day=1) - dt.timedelta(days=1)).month
+    g = imported.gps.copy()
+    g["up_months"] = [f"{last},{this}" if i % 3 == 0 else str(last) if i % 3 == 1 else None for i in range(len(g))]
+    ctx = Context.build(dataclasses.replace(imported, gps=g, _memo={}, _memo_locks={}))
+    for c in ctx.circles():
+        o, mine = circle_view(ctx, c["id"])["oneTimeUp"], g.loc[g["circle_id"] == c["id"], "up_months"].fillna("")
+        cur, prev = sum(str(this) in v.split(",") for v in mine), sum(str(last) in v.split(",") for v in mine)
+        assert (o["current"], o["previous"], o["delta"]) == (cur, prev, cur - prev) and o["previousLabel"].endswith("(full)")
+        t = o["table"]["values"]
+        assert (t["cur"], t["prev"], t["amc"] + t["nonAmc"]) == (cur, prev, cur)

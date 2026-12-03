@@ -21,6 +21,9 @@ os.environ.update(
         "MAIL_PASSWORD": "",
         "MAIL_DEFAULT_SENDER": "",
         "AMC_REPORT_EMAILS_ENABLED": "false",
+        # Tests import several files into one database: frozen months would carry over between them. The month close
+        # has its own test (test_amc_month_close.py), which switches it on.
+        "AMC_MONTH_CLOSE_ENABLED": "false",
     }
 )
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

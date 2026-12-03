@@ -690,6 +690,9 @@ export interface TicketReportWeek {
 }
 export interface TicketReport {
   week: TicketReportWeek | null;
+  /** months with tickets (each ticket in one month); month = the chosen one (whole month), null = a week */
+  months?: { id: string; label: string; tickets: number }[];
+  month?: string | null;
   weeks: TicketReportWeek[];
   circles: string[];
   circle?: string | null;
@@ -707,6 +710,10 @@ export interface TicketReport {
     /** every GP once (a GP on two tickets of the week counts once) */
     gpsUnique?: number;
     doneUnique?: number;
+    /** achieved by work on the ticket · AMC already done in the Excel · AMC recorded by the COH (each GP once) */
+    doneOnTicket?: number;
+    amcExcel?: number;
+    amcByCoh?: number;
     gpsOnTwoTickets?: number;
     /** the week's GP target of the AMC plan (Planned Date in the week) for the circle(s) shown; null = no plan */
     weekPlanTarget?: number | null;
@@ -719,6 +726,8 @@ export interface TicketReport {
     role: TicketReportRole;
     people: number;
     withoutAccount: number;
+    /** tickets generated of this level (AM with an Area Manager, FE, FRT, SME, COH) – as on Admin Tickets */
+    generated?: number;
     /** FRT: teams (FRT codes) that have a login */
     withAccount?: number;
     tickets: number;
@@ -739,6 +748,8 @@ export interface TicketReport {
       block: string | null;
       ticketId: number;
       ticket: string | null;
+      /** ID of the ticket of the person concerned (FE / FRT / SME / COH); null = the AM ticket */
+      unit?: string | null;
       remark: string | null;
     }[];
     /** AM / FE / FRT: GP status totals, returns, logins never used */
@@ -794,6 +805,8 @@ export interface TicketReport {
     block: string | null;
     ticketId: number;
     ticket: string | null;
+    /** ID of the ticket of the person concerned (FE / FRT / SME / COH); null = the AM ticket */
+    unit?: string | null;
     what: "DONE" | "LETTER_SUBMITTED" | "AMC_CONVERTED" | "ND_APPROVED";
     by: string | null;
     byRole: string | null;
@@ -815,6 +828,8 @@ export interface TicketReport {
       stage: string;
       who: string;
       whoRole: string;
+      /** ID of the FE / FRT / SME / COH ticket of that person; null = the AM ticket itself */
+      unit?: string | null;
       since: string | null;
       days: number;
       /** why it waits with this person (plain words) */
@@ -837,6 +852,8 @@ export interface TicketReport {
       block: string | null;
       ticketId: number;
       ticket: string | null;
+      /** ID of the ticket of the person concerned (FE / FRT / SME / COH); null = the AM ticket */
+      unit?: string | null;
       by: string | null;
       byRole: string | null;
       to: string;
@@ -1388,6 +1405,12 @@ export interface AmcPlanCell {
   ready: number | null;
   converted: number | null;
   gap: number | null;
+  /** month before the target concept (Sep 2026): only GP Achieved is shown = AMC Date of every Incremental GP in the month */
+  amcOnly?: boolean;
+  /** month close: the frozen figures of a month that is over (+3 grace days) – later files never change them */
+  closed?: boolean;
+  /** closed month: the current file minus the frozen figure (shown as "Late update", never added); null = not closed */
+  late?: { target: number; ready: number; achieved: number } | null;
   /** part of the target whose Planned Date is on or before the data date; null = not started */
   dueTarget: number | null;
   cumulativeTarget: number;
@@ -2026,7 +2049,9 @@ export interface TicketKpis {
   /** Admin Tickets – "Team on these tickets": each person / FRT team once (the same people as the Ticket Report) */
   people?: TicketPeopleTotals;
   /** Admin Tickets: FE tickets and GP-wise FRT tickets under these AM tickets, per status (ticket hierarchy) */
-  units?: Record<"FE" | "FRT", Record<TicketUnitStatus, number> & { total: number }>;
+  /** tickets without an Area Manager per status – not counted as AM tickets */
+  noAm?: Partial<Record<TicketStatus, number>>;
+  units?: Partial<Record<"FE" | "FRT" | "SME" | "COH", Record<TicketUnitStatus, number> & { total: number }>>;
 }
 
 /** Admin Tickets KPIs: AM + FEs + FRT teams of the tickets (each per ticket) – how many there are and how many worked */
@@ -2287,7 +2312,8 @@ export interface TicketCreateBody {
   subject: string;
   description: string;
   priority: TicketPriority;
-  task?: { amName?: string; week: string };
+  /** GP-wise task: one week, or a whole month ("2026-12" – the weekly tickets of every week of the month) */
+  task?: { amName?: string; week: string } | { month: string };
   circle?: string;
   /** FE: `am` + `feEmail` name the matrix mapping of the FE's GPs; `email` is where the ticket e-mail goes */
   /** typed = name / e-mail typed by the admin (an AM on a GP-wise task = acting AM of the circle's GPs without an AM; an
@@ -2502,6 +2528,8 @@ export interface GpReviewRecord {
 export interface CohGpRow {
   ticketId: number;
   ticket: string;
+  /** ID of the ticket of the person concerned (FE / FRT / SME / COH); null = the AM ticket */
+  unit?: string | null;
   ticketStatus: TicketStatus;
   week: string;
   gpCode: string;
@@ -2662,6 +2690,8 @@ export interface GpMonitorRow {
   fieldEngineer?: string | null;
   ticketId: number;
   ticket: string;
+  /** ID of the ticket of the person concerned (FE / FRT / SME / COH); null = the AM ticket */
+  unit?: string | null;
   ticketStatus: TicketStatus;
   week: string;
   weekStart: string;
@@ -2713,7 +2743,7 @@ export interface GpMonitorPage {
 
 export interface GpMonitorDetail extends GpMonitorRow {
   ticketRows: { ticketId: number; gpId?: number; ticket: string; ticketStatus: TicketStatus; week: string; weekStart: string; weekEnd: string; areaManager: string; kind: "WEEK" | "PENDING"; target: number; achieved: number; gap: number; status: GpStatus; gpCategory: GpCategory | null }[];
-  history: { at: string | null; ticket: string; week: string; by: string; achievedToday: number; status: GpStatus; gpCategory?: GpCategory | null; remark: string | null; files: TicketProofFile[]; source: "progress" | "master" }[];
+  history: { at: string | null; ticket: string; unit?: string | null; week: string; by: string; achievedToday: number; status: GpStatus; gpCategory?: GpCategory | null; remark: string | null; files: TicketProofFile[]; source: "progress" | "master" }[];
 }
 
 /** FE-wise allocation and progress of a task (name null = GPs without an FE in the Escalation Matrix) */
@@ -2763,6 +2793,8 @@ export interface TicketTask {
   week: { id: string; start: string; end: string };
   dataAsOf: string;
   sourceFile: string;
+  /** whole-month ticket with approved plan changes: original + added − moved − cancelled = now */
+  planTotals?: { original: number; added: number; moved: number; cancelled: number; now: number } | null;
   totals: { gps: number; target: number; achieved: number; gap: number; pct: number | null; weekGps: number; pendingGps: number; doneGps: number; openGps: number; proofFiles: number; categories?: Record<GpCategory, number>; notClassified?: number;
     addedGps?: number; review?: { awaiting: number; returned: number; amApproved: number; smeForwarded: number; letterSubmitted: number; amcConverted: number; ndOpen?: number; ndApproved?: number;
       smeReturned?: number; cohReturned?: number; pendingFe?: number; returnedFrt?: number } };
@@ -2867,6 +2899,7 @@ export interface TicketListQuery {
   circle?: string;
   areaManager?: string;
   week?: string;
+  month?: string;
   /** GP code or GP name */
   gp?: string;
   progressDate?: string;
@@ -2900,9 +2933,58 @@ export interface TicketNotificationItem {
 }
 
 /** Ticket hierarchy: AM ticket (TKT-000123) → FE ticket (TKT-000123-FE-01) → FRT ticket (TKT-000123-FE-01-FRT-001) */
-export type TicketLevel = "AM" | "FE" | "FRT";
+export type TicketLevel = "AM" | "FE" | "FRT" | "SME" | "COH";
 /** FE / FRT ticket status (the AM ticket keeps its own TicketStatus) */
 export type TicketUnitStatus = "OPEN" | "IN_PROGRESS" | "PENDING_REVIEW" | "CLOSED";
+
+/** A difference between a whole-month ticket and the latest master data (approved by the admin) */
+export interface TicketPlanChange {
+  id: string;
+  kind: "NEW" | "DATE" | "REMOVED";
+  do: "ADD" | "MOVE" | "DATE" | "CANCEL" | "KEEP";
+  gpCode: string;
+  gpName: string;
+  circle: string;
+  am: string;
+  fe: string | null;
+  oldDate: string | null;
+  newDate: string | null;
+  ticketId: number | null;
+  ticket: string | null;
+  /** week of its ticket now / week the Excel says */
+  week: string | null;
+  newWeek?: string | null;
+  /** work recorded on the GP – it never leaves its ticket */
+  started: boolean;
+  note: string;
+}
+export interface TicketPlanMonth {
+  month: string;
+  label: string;
+  items: TicketPlanChange[];
+}
+
+/** Whole month of one Area Manager: per week the GPs of its ticket (from – to = the month's days of the week) */
+export interface TaskMonthPreview {
+  month: string;
+  label: string;
+  /** GPs planned in the month without a week in the sheet's Week column – they get no ticket */
+  noWeek: number;
+  weeks: {
+    week: string;
+    number: number;
+    start: string;
+    end: string;
+    from: string;
+    to: string;
+    gps: number;
+    /** planned GPs that already have a ticket – left out */
+    taken: number;
+    ready: number;
+    amc: number;
+    fes: { name: string | null; email: string | null; gps: number }[];
+  }[];
+}
 
 export interface TicketUnitRow {
   /** AM: the ticket id · FE / FRT: the unit id */
@@ -2918,6 +3000,8 @@ export interface TicketUnitRow {
   am: string | null;
   fe: string | null;
   frt: string | null;
+  /** SME / COH ticket: its person */
+  person?: string | null;
   gpId: number | null;
   gpCode: string | null;
   gpName: string | null;
@@ -2946,6 +3030,7 @@ export interface TicketHierarchyQuery {
   gp?: string;
   circle?: string;
   week?: string;
+  month?: string;
   dateFrom?: string;
   dateTo?: string;
   page?: number;
@@ -2958,7 +3043,7 @@ export interface TicketHierarchyPage {
   page: number;
   pageSize: number;
   /** per level: tickets per status (each ticket once) */
-  counts: Record<TicketLevel, Record<string, number> & { total: number }>;
+  counts: Partial<Record<TicketLevel, Record<string, number> & { total: number }>>;
 }
 
 export interface TicketHierarchyTree {
@@ -2966,6 +3051,8 @@ export interface TicketHierarchyTree {
   fe: (TicketUnitRow & { frt: TicketUnitRow[]; counts: Record<string, number> & { total: number } })[];
   /** FRT tickets without an FE ticket above them (GP without an FE – or the FRT's own view) */
   frtDirect: TicketUnitRow[];
+  /** SME / COH tickets (tickets generated since December 2026) */
+  reviewers?: TicketUnitRow[];
   /** the signed-in user is the ticket's Area Manager: may close FE tickets */
   canCloseFe: boolean;
 }
@@ -2974,7 +3061,7 @@ export interface TicketHierarchyTree {
 export interface TicketUnitBrief {
   id: number;
   code: string;
-  level: "FE" | "FRT";
+  level: "FE" | "FRT" | "SME" | "COH";
   status: TicketUnitStatus;
   statusLabel: string;
 }
@@ -3018,12 +3105,16 @@ export interface TicketApi {
   /** Circle-wise CBH / SME / Area Managers from the database */
   getDirectory(circle: string | null, week?: string): Promise<TicketDirectory>;
   /** Admin list filters that occur in tickets */
-  getFilterOptions(): Promise<{ circles: string[]; areaManagers: string[]; weeks: string[] }>;
+  getFilterOptions(): Promise<{ circles: string[]; areaManagers: string[]; weeks: string[]; months?: { id: string; label: string; weeks: string[] }[] }>;
   /** Send / retry the e-mail of one recipient */
   resendEmail(id: number, recipientId: number): Promise<TicketDetail>;
   /** GP-wise task: Area Managers of the week (with the matching dashboard user) and the GPs of one of them */
   getTaskAreaManagers(week: string): Promise<{ week: { id: string; label: string; start: string; end: string }; source: string; areaManagers: TaskAreaManager[] }>;
-  getTaskPreview(am: string, week: string, circle?: string, withNoAm?: boolean): Promise<{ rows: TaskPreviewRow[]; dataAsOf: string; emails: string[]; summary?: TaskBreakdown }>;
+  getPlanChanges(): Promise<{ months: TicketPlanMonth[]; dataAsOf: string }>;
+  applyPlanChanges(month: string, ids: string[]): Promise<{ applied: number; skipped: number }>;
+  getTaskMonths(): Promise<{ months: { id: string; label: string }[] }>;
+  getTaskMonthPreview(am: string, month: string, circle: string, withNoAm?: boolean): Promise<TaskMonthPreview>;
+  getTaskPreview(am: string, week: string, circle?: string, withNoAm?: boolean): Promise<{ rows: TaskPreviewRow[]; dataAsOf: string; emails: string[]; summary?: TaskBreakdown; leftOut?: number }>;
   /** Daily progress of the assigned Area Manager (each submission is kept) */
   submitProgress(id: number, items: { taskGpId: number; achievedToday: number; remark?: string | null }[], note?: string): Promise<TicketDetail>;
   /** Daily progress with Done / Pending per GP and proof documents per GP (upload progress 0–1) */
@@ -3065,7 +3156,7 @@ export interface TicketApi {
   /** basis "category": the date filter = the day the category was chosen (as in the category tables) */
   getGpMonitorSummary(f: GpMonitorFilters, basis?: "status" | "category"): Promise<GpMonitorKpis & { options: GpMonitorOptions; byFe?: GpMonitorFeRow[] }>;
   /** Ticket Report (admin): a ticket week – generated per role, daily submissions per person and day, completed work */
-  getTicketReport(q: { week?: string; circle?: string }): Promise<TicketReport>;
+  getTicketReport(q: { week?: string; month?: string; circle?: string }): Promise<TicketReport>;
   /** GPs of one status (Done / Pending) or of one current category (A–E) */
   listGpMonitor(q: GpMonitorFilters & { status?: GpStatus; category?: GpCategory; sort?: GpMonitorSort; desc?: boolean; page?: number; pageSize?: number }): Promise<GpMonitorPage>;
   getGpMonitorDetail(gpCode: string): Promise<GpMonitorDetail>;
@@ -3147,6 +3238,8 @@ export interface NdCaseRow {
   ref: string;
   ticketId: number;
   ticketCode: string | null;
+  /** ID of the ticket of the person concerned (FE / FRT / SME / COH); null = the AM ticket */
+  unit?: string | null;
   ticketStatus: TicketStatus | null;
   gpId: number;
   gpCode: string;

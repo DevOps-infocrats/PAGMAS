@@ -27,8 +27,8 @@ const TONE: Record<string, string> = {
   CHANGES_REQUESTED: "bg-warning-soft text-warning-text",
   CLOSED: "bg-good-soft text-good-text",
 };
-const LEVEL_TONE: Record<TicketLevel, string> = { AM: "bg-primary text-primary-foreground", FE: "bg-[var(--series-2)] text-white", FRT: "bg-[var(--series-4)] text-white" };
-const LEVEL_LABEL: Record<TicketLevel, string> = { AM: "AM tickets", FE: "FE tickets", FRT: "FRT tickets (one per GP)" };
+const LEVEL_TONE: Record<TicketLevel, string> = { AM: "bg-primary text-primary-foreground", FE: "bg-[var(--series-2)] text-white", FRT: "bg-[var(--series-4)] text-white", SME: "bg-[var(--series-7)] text-white", COH: "bg-[var(--series-3)] text-white" };
+const LEVEL_LABEL: Record<TicketLevel, string> = { AM: "AM tickets", FE: "FE tickets", FRT: "FRT tickets (one per GP)", SME: "SME tickets", COH: "COH tickets" };
 const STATUS_TEXT: Record<string, string> = { OPEN: "Open", IN_PROGRESS: "In Progress", PENDING_REVIEW: "Pending", CHANGES_REQUESTED: "Changes requested", CLOSED: "Closed" };
 
 export function UnitStatusBadge({ status, label }: { status: string; label?: string }) {
@@ -44,6 +44,8 @@ export const TARGET_INFO: Record<TicketLevel, string> = {
   AM: "AM ticket target = all GPs of the Area Manager's ticket",
   FE: "FE ticket target = the GPs of this Field Engineer on the AM ticket",
   FRT: "FRT ticket target = its one GP",
+  SME: "No target of its own – the GPs the Area Manager hands to the SME",
+  COH: "No target of its own – the GPs the SME hands to the COH",
 };
 
 const errText = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : "Something went wrong");
@@ -86,7 +88,9 @@ export function HierarchyAdminView({ onOpenTicket, initial }: { onOpenTicket: (t
       ))}
     </select>
   );
-  const levels: TicketLevel[] = ["AM", "FE", "FRT"];
+  const levels = ["AM", "FE", "FRT"] as const;
+  // SME / COH tickets: in the list and the level filter (no card of their own – the cards stay as they are)
+  const allLevels: TicketLevel[] = [...levels, "SME", "COH"];
   const icon = { AM: UserRound, FE: GitBranch, FRT: RadioTower };
   return (
     <div className="space-y-4">
@@ -123,7 +127,7 @@ export function HierarchyAdminView({ onOpenTicket, initial }: { onOpenTicket: (t
             <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" aria-hidden />
             <Input className="h-9 w-64 pl-8" placeholder="Any ticket ID (AM / FE / FRT)" value={draft.search ?? ""} onChange={(e) => setDraft({ ...draft, search: e.target.value || undefined })} />
           </div>
-          {select("level", levels.map((l) => [l, `${l} tickets`]), "All levels")}
+          {select("level", allLevels.map((l) => [l, `${l} tickets`]), "All levels")}
           {select("status", [["OPEN", "Open"], ["IN_PROGRESS", "In Progress"], ["PENDING_REVIEW", "Pending"], ["CLOSED", "Closed"]], "All statuses")}
           {field("am", "Area Manager")}
           {field("fe", "FE")}
@@ -168,7 +172,7 @@ export function HierarchyAdminView({ onOpenTicket, initial }: { onOpenTicket: (t
                     <td className="px-3 py-2">
                       <LevelBadge level={r.level} />
                     </td>
-                    <td className={cn("whitespace-nowrap px-3 py-2 font-mono text-[0.75rem]", r.level === "FE" && "pl-6", r.level === "FRT" && "pl-10")}>
+                    <td className={cn("whitespace-nowrap px-3 py-2 font-mono text-[0.75rem]", (r.level === "FE" || r.level === "SME" || r.level === "COH") && "pl-6", r.level === "FRT" && "pl-10")}>
                       <button
                         type="button"
                         className="font-semibold text-primary hover:underline"
@@ -190,7 +194,7 @@ export function HierarchyAdminView({ onOpenTicket, initial }: { onOpenTicket: (t
                     <td className="px-3 py-2">{r.frt ?? "—"}</td>
                     <td className="px-3 py-2">{r.gpCode ? `${r.gpCode} · ${r.gpName ?? ""}` : "—"}</td>
                     <td className="whitespace-nowrap px-3 py-2">
-                      {r.level === "FRT" || !r.children || r.children.fe + r.children.frt === 0 ? (
+                      {r.level === "FRT" || r.level === "SME" || r.level === "COH" || !r.children || r.children.fe + r.children.frt === 0 ? (
                         <span className="text-muted-foreground">—</span>
                       ) : (
                         <button type="button" className="text-primary hover:underline" onClick={() => drill(r)} title="Show this ticket with everything under it">
@@ -278,7 +282,7 @@ export function UnitDialog({ unit, onClose, onChanged }: { unit: { ticketId: num
                   <LevelBadge level={d.level} /> <span className="font-mono">{d.code}</span> <UnitStatusBadge status={d.status} label={d.statusLabel} />
                 </DialogTitle>
                 <DialogDescription className="mt-1 text-[0.8125rem] text-muted-foreground">
-                  {d.level === "FE" ? `FE ticket of ${d.fe}` : `FRT ticket of GP ${d.gpCode} – ${d.gpName ?? ""} (FRT ${d.frt})`} under {d.parentCode} · AM ticket {d.amCode}. Its status is its own – it never closes, and is
+                  {d.level === "SME" || d.level === "COH" ? `${d.level} ticket of ${d.person ?? "—"}` : d.level === "FE" ? `FE ticket of ${d.fe}` : `FRT ticket of GP ${d.gpCode} – ${d.gpName ?? ""} (FRT ${d.frt})`} under {d.parentCode} · AM ticket {d.amCode}. Its status is its own – it never closes, and is
                   never closed by, its AM, FE or FRT tickets.
                 </DialogDescription>
               </div>
@@ -394,7 +398,7 @@ export function TicketHierarchyPanel({ t }: { t: TicketDetail }) {
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [unit, setUnit] = useState<{ ticketId: number; unitId: number } | null>(null);
   if (q.error) return null; // never in the way of the ticket itself
-  if (!d || (!d.fe.length && !d.frtDirect.length)) return null;
+  if (!d || (!d.fe.length && !d.frtDirect.length && !d.reviewers?.length)) return null;
   const row = (u: TicketUnitRow, depth: number, toggle?: () => void, isOpen?: boolean, extra?: string) => (
     <li key={`${u.level}:${u.id}`} className={cn("flex flex-wrap items-center gap-2 px-3 py-1.5 text-[0.8125rem]", depth === 1 && "pl-8")}>
       {toggle ? (
@@ -409,7 +413,7 @@ export function TicketHierarchyPanel({ t }: { t: TicketDetail }) {
         {u.code}
       </button>
       <UnitStatusBadge status={u.status} label={u.statusLabel} />
-      <span className="text-muted-foreground">{u.level === "FE" ? u.fe : `GP ${u.gpCode} · ${u.gpName ?? ""} · FRT ${u.frt}`}</span>
+      <span className="text-muted-foreground">{u.level === "SME" || u.level === "COH" ? u.person : u.level === "FE" ? u.fe : `GP ${u.gpCode} · ${u.gpName ?? ""} · FRT ${u.frt}`}</span>
       {u.targetGps != null && (
         <span className="rounded bg-muted px-1.5 py-0.5 text-[0.6875rem] font-semibold" title={TARGET_INFO[u.level]}>
           target {u.targetGps} GP{u.targetGps === 1 ? "" : "s"}
@@ -438,6 +442,7 @@ export function TicketHierarchyPanel({ t }: { t: TicketDetail }) {
           </li>
         ))}
         {d.frtDirect.map((c) => row(c, 0, undefined, undefined, "directly under the AM ticket"))}
+        {(d.reviewers ?? []).map((c) => row(c, 0))}
       </ul>
       <UnitDialog unit={unit} onClose={() => setUnit(null)} onChanged={() => setTick((x) => x + 1)} />
     </Card>

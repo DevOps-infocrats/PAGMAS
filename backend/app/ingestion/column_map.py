@@ -54,6 +54,7 @@ GP_COLUMNS: dict[str, tuple[str, ...]] = {
     "bbnl_km": ("BBNL Live KM",),
     "bsnl_km": ("BSNL Live KM",),
     "total_rkm": ("TOTAL RKM",),
+    "hoto_km": ("Hoto KM",),  # AMC fibre of the O&M e-mail
     "lms_amc_date": ("LMS /AMC Date", "LMS / AMC Date", "LMS/AMC Date"),
     "hoto_date": ("HOTO Date",),
     "lot": ("Lot wise",),
@@ -68,6 +69,7 @@ GP_COLUMNS: dict[str, tuple[str, ...]] = {
     "plan_status": ("Current Status",),
     "plan_letter_status": ("Letter Status",),
     "plan_letter_date": ("Letter submission Date",),
+    "plan_week": ("Week",),  # the week of the Planned Date, as the sheet says (tickets only – app.tickets.period)
     "plan_approval_status": ("Approval Status",),  # IE / BSNL approval of the incremental letter
 }
 GP_REQUIRED: tuple[str, ...] = ("circle", "district", "block_name", "block_code", "gp_name", "gp_code", "total_rkm", "hoto_date", "amc_date")

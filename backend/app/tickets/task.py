@@ -63,6 +63,7 @@ from ..models import Ticket, TicketProgress, TicketProgressFile, TicketProgressL
 from ..security.deps import CurrentUser
 from . import files
 from .directory import split_emails
+from .period import TaskPeriod
 
 MAX_REMARK = 500
 MAX_GP_FILES = 5  # proof documents per GP in one daily submission
@@ -402,13 +403,15 @@ def fe_slots(store: Store, circle: str | None, week_code: str) -> tuple[list[dic
 
 
 def preview(
-    store: Store, am: str, week_code: str, circle: str | None = None, fes: list[FeScope] | None = None, backlog: bool = False, with_no_am: bool = False
+    store: Store, am: str, week_code: str, circle: str | None = None, fes: list[FeScope] | None = None, backlog: bool = False, with_no_am: bool = False,
+    period: TaskPeriod | None = None,
 ) -> list[dict[str, Any]]:
     """The task GPs of an Area Manager: Planned Date in the week (only that AM's GPs; only the selected circle's when
     one is given; only the GPs of these Field Engineers when `fes` is given). backlog=True: the backlog GPs instead
     (planned before the week, not achieved) – information only, never part of a ticket.
-    am = NO_AM: the circle's GPs without an Area Manager (circle required). with_no_am: the AM's GPs plus those."""
-    w = store.week(week_code)
+    am = NO_AM: the circle's GPs without an Area Manager (circle required). with_no_am: the AM's GPs plus those.
+    period (whole-month generation, app.tickets.period): the Planned Dates of its days only, without its taken GPs."""
+    w = period.week if period is not None else store.week(week_code)
     d = _grouped(_directory(store)[0])
     if (am == NO_AM or with_no_am) and not circle:
         raise TaskError(422, "Select the circle – the GPs without an Area Manager are taken per circle")
@@ -418,9 +421,11 @@ def preview(
         raise TaskError(422, "Unknown Area Manager")
     if with_no_am and am != NO_AM:
         d = d.assign(am=d["am"].replace(NO_AM, am))  # the circle's GPs without an AM join this AM (cut to the circle below)
-    rows = _task_rows(store, d, am, w.start, w.end)
+    rows = _task_rows(store, d, am, *((period.lo, period.hi) if period is not None else (w.start, w.end)))
     rows = rows[rows["kind"] == ("PENDING" if backlog else "WEEK")]
     rows = rows.loc[rows.index.isin(_in_circle(store, rows.index, circle))]
+    if period is not None and (period.taken or period.codes is not None):
+        rows = rows.loc[[str(c) not in period.taken and (period.codes is None or str(c) in period.codes) for c in rows.index]]
     if fes is not None:
         keys = {f.key() for f in fes}
         mask = [isinstance(fe, str) and fe_key(fe, mail) in keys for fe, mail in zip(rows["fe"], rows["fe_email"])]
@@ -542,20 +547,29 @@ def _cbh_of(codes: list[str]) -> str | None:
     return ", ".join(names)[:160] or None
 
 
+def gp_row(ticket_id: int, r: dict[str, Any], sort: int) -> TicketTaskGp:
+    """The task GP of a preview row."""
+    return TicketTaskGp(
+        ticket_id=ticket_id, sort=sort, gp_code=r["gpCode"], gp_name=r["gpName"], circle=r["circle"], business_area=r["businessArea"], district=r["district"], block=r["block"],
+        kind=r["kind"], category=r["category"], planned_date=_iso(r["plannedDate"]), ready_date=_iso(r["readyDate"]), amc_date=_iso(r["amcDate"]), target=1, base_achieved=r["achieved"], reported=0,
+        fe_name=r["feName"], fe_email=r["feEmail"], frt_code=r.get("frtCode"),
+    )
+
+
 def attach(
     db: Session, store: Store, t: Ticket, am: str, week_code: str, circle: str | None = None, am_email: str | None = None, fes: list[FeScope] | None = None,
-    *, with_no_am: bool = False, acting: str | None = None, typed_fe: FeScope | None = None,
+    *, with_no_am: bool = False, acting: str | None = None, typed_fe: FeScope | None = None, period: TaskPeriod | None = None,
 ) -> TicketTask:
     """Create the task rows of a ticket being created (same transaction) and its assignment workbook. `fes`: a ticket
     without the Area Manager – only the GPs of these Field Engineers. am = NO_AM + `acting`: the circle's GPs without an
     Area Manager for the acting AM typed by the admin; with_no_am: an AM's GPs plus those. `typed_fe`: an FE typed by
     the admin gets the task GPs that have no FE in the matrix. No GP in the week = a ticket with 0 GPs (never refused)."""
-    rows = preview(store, am, week_code, circle, fes, with_no_am=with_no_am)
+    rows = preview(store, am, week_code, circle, fes, with_no_am=with_no_am, period=period)
     if typed_fe is not None:
         for r in rows:
             if not r["feName"]:
                 r["feName"], r["feEmail"] = typed_fe.name, typed_fe.mail
-    w = store.week(week_code)
+    w = period.week if period is not None else store.week(week_code)
     emails = am_emails(store, am)
     circles = sorted({r["circle"] for r in rows})
     source = "NO_AM" if am == NO_AM and acting else "AM+NO_AM" if with_no_am else None
@@ -565,13 +579,7 @@ def attach(
     )
     db.add(task)
     for r in rows:
-        db.add(
-            TicketTaskGp(
-                ticket_id=t.id, sort=r["sort"], gp_code=r["gpCode"], gp_name=r["gpName"], circle=r["circle"], business_area=r["businessArea"], district=r["district"], block=r["block"],
-                kind=r["kind"], category=r["category"], planned_date=_iso(r["plannedDate"]), ready_date=_iso(r["readyDate"]), amc_date=_iso(r["amcDate"]), target=1, base_achieved=r["achieved"], reported=0,
-                fe_name=r["feName"], fe_email=r["feEmail"], frt_code=r.get("frtCode"),
-            )
-        )
+        db.add(gp_row(t.id, r, r["sort"]))
     db.flush()
     # the original assignment workbook (reference document, never rewritten)
     data = workbook(db, t, task, original=True)
@@ -811,6 +819,7 @@ def task_json(db: Session, t: Ticket, scope: FeScope | FrtScope | SmeView | None
                 frt_check[x.task_gp_id] = {"action": x.action, "label": FE_STEPS[x.action], "by": x.actor_name, "role": x.role, "remark": x.remark, "at": iso(x.at)}
     trail = rv.trails(db, t, mine, iso)
     from . import nondoable as nd
+    from .plan_changes import totals as plan_totals
 
     nd_refs = nd.case_refs(db, t.id)
     reviewed = [g.review for g in gps]
@@ -888,6 +897,8 @@ def task_json(db: Session, t: Ticket, scope: FeScope | FrtScope | SmeView | None
         "week": {"id": task.week_code, "start": task.week_start.isoformat(), "end": task.week_end.isoformat()},
         "dataAsOf": task.data_as_of.isoformat(),
         "sourceFile": task.source_file,
+        # whole-month ticket with approved plan changes: original + added − moved − cancelled (whole task only)
+        "planTotals": plan_totals(db, t.id) if scope is None else None,
         "totals": {
             "gps": len(gps), "target": target, "achieved": achieved, "gap": target - achieved, "pct": round(achieved / target * 100, 1) if target else None,
             "weekGps": sum(g.kind == "WEEK" for g in gps), "pendingGps": sum(g.kind == "PENDING" for g in gps),

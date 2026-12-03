@@ -323,6 +323,10 @@ def amc_plan_summary(store: Store, week_code: str, as_of: dt.date | None = None)
 
 TARGETS_FILE = "amc_month_targets.json"
 
+# Months before the AMC conversion target / achieved concept was decided: the month-wise table shows only GP Achieved,
+# counted from the AMC Date of every Incremental GP of the GP sheet (no target, ready or gap).
+AMC_DATE_ONLY_MONTHS = frozenset({"2026-09"})
+
 
 class _MonthTargets(BaseModel):
     source: str = Field("Month targets", max_length=300)
@@ -373,6 +377,71 @@ def targets_stamp() -> float | None:
     return path.stat().st_mtime if path.exists() else None
 
 
+# ---------------------------------------------------------------- month close (frozen months)
+
+
+def closed_months() -> dict[tuple[str, str], dict[str, Any]]:
+    """Frozen months: {(month "2026-10", upper-case state): {target, ready, achieved, dataAsOf}}. Never raises."""
+    from sqlalchemy import select
+
+    from ..db import SessionLocal
+    from ..models import AmcMonthClose
+
+    try:
+        with SessionLocal() as db:
+            return {(r.month, r.circle): {"target": r.target, "ready": r.ready, "achieved": r.achieved, "dataAsOf": r.data_as_of} for r in db.scalars(select(AmcMonthClose))}
+    except Exception:  # e.g. the table does not exist yet – the table then shows the live counts
+        log.warning("Reading the AMC month close failed", exc_info=True)
+        return {}
+
+
+def close_months(store: Store) -> list[str]:
+    """Freeze every month that is over by at least the grace period (amc_month_close_grace_days after the month end,
+    measured on the file's data date) and is not frozen yet: Target / GP Ready / GP Achieved of each state, exactly as
+    the month-wise table shows them for this file. Written once – a later file never changes a frozen month. Only the
+    whole dataset freezes (never a viewer's part of it). Returns the months frozen now; never raises."""
+    from sqlalchemy.exc import IntegrityError
+
+    from ..db import SessionLocal
+    from ..models import AmcMonthClose
+
+    s = get_settings()
+    if not s.amc_month_close_enabled or store.scope_key is not None or store.amc_plan.empty or not store.weeks:
+        return []
+    try:
+        grace = dt.timedelta(days=max(0, s.amc_month_close_grace_days))
+        done = closed_months()
+        key_of = {slug(c): str(c) for c in store.gps["circle"].dropna().unique()}
+        t = amc_plan_timeline(store, store.weeks[-1].code, use_closed=False)["monthly"]
+        rows: list[AmcMonthClose] = []
+        for k, per in enumerate(t["months"]):
+            if per["status"] != "done" or dt.date.fromisoformat(per["end"]) + grace > store.data_as_of:
+                continue
+            for r in t["rows"]:
+                circle = key_of.get(r["id"])
+                c = r["cells"][k]
+                if circle is None or (per["id"], circle) in done or c["ready"] is None or c["converted"] is None:
+                    continue
+                rows.append(
+                    AmcMonthClose(month=per["id"], circle=circle, target=c["target"], ready=c["ready"], achieved=c["converted"], data_as_of=store.data_as_of, source_file=str(store.file_name)[:255])
+                )
+        if not rows:
+            return []
+        with SessionLocal() as db:
+            db.add_all(rows)
+            try:
+                db.commit()
+            except IntegrityError:  # another process froze it at the same time – its values stand
+                db.rollback()
+                return []
+        months = sorted({r.month for r in rows})
+        log.info("AMC month close: froze %s from %s (data %s)", ", ".join(months), store.file_name, store.data_as_of)
+        return months
+    except Exception:
+        log.exception("AMC month close failed – the month-wise table keeps showing the live counts")
+        return []
+
+
 # ---------------------------------------------------------------- month-wise / week-wise timeline
 
 
@@ -386,13 +455,16 @@ def _status(start: dt.date, end: dt.date, as_of: dt.date) -> str:
     return "done" if end <= as_of else ("in progress" if start <= as_of else "not started")
 
 
-def amc_plan_timeline(store: Store, week_code: str) -> dict[str, Any]:
+def amc_plan_timeline(store: Store, week_code: str, use_closed: bool = True) -> dict[str, Any]:
     """Month-wise and week-wise plan (Planned Date) vs achieved (Ach Date), per state – counts only.
     Periods = every month / week with a planned or achieved GP, plus the current month and week, plus (months) every
     month of the targets file. Months and weeks are counted up to the selected week's end (capped at the latest data
     date); the current month is the selected week's month (as on the summary).
-    Month target of a state = GPs with a Planned Date in the month when the file has any; otherwise the targets file."""
+    Month target of a state = GPs with a Planned Date in the month when the file has any; otherwise the targets file.
+    A closed month (amc_month_close, see close_months) shows its frozen Target / GP Ready / GP Achieved once it is over
+    for the selected week; `use_closed=False` gives the live counts of the file (used to freeze them)."""
     win = windows(store, week_code, month_of_week=True)
+    closed = closed_months() if use_closed else {}
     mt, mt_problem = load_month_targets()
     p = store.amc_plan
     g = store.gps
@@ -401,12 +473,18 @@ def amc_plan_timeline(store: Store, week_code: str) -> dict[str, Any]:
     ach = p["ach_date"] if has_plan else pd.Series([], dtype=object)
     amc_d = plan_gp_dates(store, "amc_date") if has_plan else pd.Series([], dtype=object)
     circle_of = g["circle"].reindex(p.index).to_numpy() if has_plan else np.array([], dtype=object)
+    # whole GP sheet (not only the plan rows) for the AMC_DATE_ONLY_MONTHS
+    g_amc = g["amc_date"] if "amc_date" in g.columns else pd.Series([None] * len(g), index=g.index, dtype=object)
+    g_inc = (g["amc_category"].fillna("").astype(str).str.lower().str.contains("incremental") if "amc_category" in g.columns else pd.Series(False, index=g.index)).to_numpy()
+    g_circle = g["circle"].to_numpy()
     sizes = g[g["revised"]].groupby("circle").size().reindex(g["circle"].unique(), fill_value=0).sort_values(ascending=False)
     states = [(slug(c), circle_code(c), str(c).title(), c) for c in sizes.index]
     dates = [d for d in [*planned, *ach] if isinstance(d, dt.date)]
 
     M = win.month_as_of
     keys = {(d.year, d.month) for d in dates} | {(M.year, M.month)} | {(int(k[:4]), int(k[5:])) for k in (mt.targets if mt else {})}
+    # a closed month stays in the table even when a later file no longer carries its dates
+    keys |= {(int(k[:4]), int(k[5:])) for k, _ in closed}
     months = []
     for y, m in sorted(keys):
         start, end = dt.date(y, m, 1), dt.date(y, m, calendar.monthrange(y, m)[1])
@@ -433,7 +511,26 @@ def amc_plan_timeline(store: Store, week_code: str) -> dict[str, Any]:
             if sel is not None:
                 in_t, in_a, in_c, due = in_t & sel, in_a & sel, in_c & sel, due & sel
             target, achieved, converted = int(in_t.sum()), int(in_a.sum()), int(in_c.sum())
+            # Months before the target / achieved concept (AMC_DATE_ONLY_MONTHS): GP Achieved = every Incremental GP of
+            # the GP sheet whose AMC Date falls in the month (plan or not); only that column is shown for such a month.
+            amc_only = monthly and per["id"] in AMC_DATE_ONLY_MONTHS
+            if amc_only:
+                hit = _between(g_amc, a, min(b, cutoff)) & g_inc
+                if state_key is not None:
+                    hit &= g_circle == state_key
+                converted = int(hit.sum())
             due_n: int | None = int(due.sum())
+            # Month close: a month that is over (for the selected week) and frozen for this state shows the frozen
+            # figures. A whole-state figure is never applied to part of a state (data access).
+            frozen = closed.get((per["id"], str(state_key))) if monthly and state_key is not None and per["status"] == "done" else None
+            late: dict[str, int] | None = None
+            if frozen is not None and (store.full_circles is None or str(state_key).upper() in store.full_circles):
+                # Late update: what the current file counts now minus the frozen figure (shown next to it, never added)
+                late = {"target": target - frozen["target"], "ready": achieved - frozen["ready"], "achieved": converted - frozen["achieved"]}
+                target, achieved, converted = frozen["target"], frozen["ready"], frozen["achieved"]
+                due_n = target
+            else:
+                frozen = None
             # target = Planned Date count, always; the management plan figure is reference only (never counted)
             plan_t = file_target(per["id"], state_key) if monthly and state_key is not None else None
             started = per["status"] != "not started"
@@ -449,7 +546,10 @@ def amc_plan_timeline(store: Store, week_code: str) -> dict[str, Any]:
                     # management view: GP Ready = Ach Date (= achieved), GP Achieved = AMC Date, Gap = target − GP Achieved
                     "ready": achieved if started else None,
                     "converted": converted if started else None,
-                    "gap": target - converted if started else None,
+                    "gap": target - converted if started and not amc_only else None,
+                    "amcOnly": amc_only,
+                    "closed": frozen is not None,
+                    "late": late,
                     # planned in the period on or before the data date (the part of the target already due); file targets only
                     "dueTarget": due_n if started else None,
                     "cumulativeTarget": cum_t,
@@ -471,6 +571,7 @@ def amc_plan_timeline(store: Store, week_code: str) -> dict[str, Any]:
             achieved = sum(c["achieved"] or 0 for c in cs)
             converted = sum(c["converted"] or 0 for c in cs)
             started = per["status"] != "not started"
+            amc_only = per["id"] in AMC_DATE_ONLY_MONTHS
             plans = [c["planTarget"] for c in cs if c.get("planTarget") is not None]
             cum_t += target
             cum_a += achieved
@@ -483,7 +584,11 @@ def amc_plan_timeline(store: Store, week_code: str) -> dict[str, Any]:
                     "achievedPct": _pct(achieved, target) if started else None,
                     "ready": achieved if started else None,
                     "converted": converted if started else None,
-                    "gap": target - converted if started else None,
+                    "gap": target - converted if started and not amc_only else None,
+                    "amcOnly": amc_only,
+                    "closed": bool(cs) and all(c.get("closed") for c in cs),
+                    # late updates of the states added up (None when no state of the month is closed)
+                    "late": {f: sum(c["late"][f] for c in cs if c.get("late")) for f in ("target", "ready", "achieved")} if any(c.get("late") for c in cs) else None,
                     "dueTarget": sum(c["dueTarget"] or 0 for c in cs) if started else None,
                     "cumulativeTarget": cum_t,
                     "cumulativeAchieved": cum_a if started else None,

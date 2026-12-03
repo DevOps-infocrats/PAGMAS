@@ -59,7 +59,7 @@ SECTIONS: dict[str, Section] = {
 SHEET_LABELS = {"gp": "GP Wise Data (required)", "masterBlock": "Master Block (optional)", "om": "O&M (optional)"}
 
 DATE_FIELDS = {"hoto_date", "amc_date", "lms_amc_date", "letter_date", "planned_date", "ach_date", "plan_letter_date"}
-NUMBER_FIELDS = {"bbnl_km", "bsnl_km", "total_rkm", "total_gp_count", "existing_gps", "new_gps"}
+NUMBER_FIELDS = {"bbnl_km", "bsnl_km", "total_rkm", "hoto_km", "total_gp_count", "existing_gps", "new_gps"}
 PHONE_FIELDS = {"splicer_phone", "fe_phone", "am_phone", "shq_phone", "coh_phone", "cbh_phone"}
 EMAIL_FIELDS = {"fe_email", "am_email", "shq_email", "coh_email", "cbh_email"}
 

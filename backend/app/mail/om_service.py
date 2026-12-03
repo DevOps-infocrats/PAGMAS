@@ -29,6 +29,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import re
 import time
 from typing import Any
 
@@ -325,6 +326,14 @@ def _finish(db: Session, run: OmMailRun, message: str | None = None) -> OmMailRu
     return run
 
 
+def attach_page(msg: Any, html: str, name: str, as_of: dt.date) -> Any:
+    """The same page as a file people can download from the e-mail and open in any browser: an HTML attachment with the
+    logo inside the file (works offline). The e-mail itself is unchanged."""
+    part = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") or "Circle"
+    msg.add_attachment(html, subtype="html", filename=f"OM-Daily-Dashboard_{part}_{as_of:%d-%b-%Y}.html")
+    return msg
+
+
 def deliver(db: Session, run: OmMailRun, circles: list[OmMailCircle], test_to: str | None = None) -> OmMailRun:
     """Build and send one e-mail per circle of the run (see the module docstring). test_to = the admin's own address:
     the e-mail goes only there, with "[TEST]" in the subject."""
@@ -349,7 +358,9 @@ def deliver(db: Session, run: OmMailRun, circles: list[OmMailCircle], test_to: s
                 run.skipped += 1
                 continue
             all_views = all_views or _all_views(db, ctx, store)
-            html, txt = render_all(all_views)  # the logo as cid:, attached below
+            at = dt.datetime.now()
+            html, txt = render_all(all_views, at)  # the logo as cid:, attached below
+            page, name = render_all(all_views, at, inline_logo=True)[0], "All Circles"
             subject = _all_subject(c.subject, all_views)
         elif c.circle_id not in known:
             db.add(OmMailDelivery(run_id=run.id, circle_id=c.circle_id, subject="—", status="SKIPPED", error="Circle not in the active data", created_at=now_utc()))
@@ -357,7 +368,9 @@ def deliver(db: Session, run: OmMailRun, circles: list[OmMailCircle], test_to: s
             continue
         else:
             view = circle_view(ctx, c.circle_id, frt_on_portal(store, c.circle_id, db), c.remarks)
-            html, txt = render(view)
+            at = dt.datetime.now()
+            html, txt = render(view, at)
+            page, name = render(view, at, inline_logo=True)[0], view["circle"]
             subject = render_subject(c.subject or s.subject_template, view)
         subject = with_time(subject)
         to, cc = ([test_to], []) if test_to else recipients(c, s)
@@ -373,19 +386,20 @@ def deliver(db: Session, run: OmMailRun, circles: list[OmMailCircle], test_to: s
             run.skipped += 1
         db.add(d)
         if d.status == "PENDING":
-            plan.append((c, d, (to, cc, subject, txt, html)))
+            plan.append((c, d, (to, cc, subject, txt, html, page, name)))
     db.commit()
     if not plan:
         return _finish(db, run)
     try:
         with SmtpSession() as smtp:
-            for _row, d, (to, cc, subject, txt, html) in plan:
+            for _row, d, (to, cc, subject, txt, html, page, name) in plan:
                 d.status = "SENDING"
                 db.commit()
                 msg = build_message(to, subject, txt, html)
                 if cc:
                     msg["Cc"] = ", ".join(cc)
                 attach_logo(msg)  # every page shows the Pratap logo (inline image, cid:om-logo)
+                attach_page(msg, page, name, ctx.data_as_of)
                 for attempt in (1, 2):
                     d.attempts = attempt
                     try:
