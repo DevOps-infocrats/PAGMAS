@@ -239,7 +239,7 @@ export const httpAdminApi: AdminApi = {
 /** The Admin Tickets list filters as query parameters (the names of GET /tickets) */
 const ticketFilterQs = (f?: TicketListFilters) =>
   f
-    ? { search: f.search, status: f.status, priority: f.priority, date_from: f.dateFrom, date_to: f.dateTo, circle: f.circle, areaManager: f.areaManager, week: f.week, gp: f.gp, progressDate: f.progressDate }
+    ? { search: f.search, status: f.status, priority: f.priority, date_from: f.dateFrom, date_to: f.dateTo, circle: f.circle, areaManager: f.areaManager, week: f.week, month: f.month, gp: f.gp, progressDate: f.progressDate }
     : {};
 
 export const httpTicketApi: TicketApi = {
@@ -253,7 +253,7 @@ export const httpTicketApi: TicketApi = {
   closeUnit: (ticketId, unitId, body) => request(`/tickets/${ticketId}/units/${unitId}/close`, { method: "POST", body: JSON.stringify(body) }),
   list: (q) =>
     request(
-      `/tickets${qs({ scope: q.scope, search: q.search, status: q.status, priority: q.priority, date_from: q.dateFrom, date_to: q.dateTo, circle: q.circle, areaManager: q.areaManager, week: q.week, gp: q.gp, progressDate: q.progressDate, page: q.page, page_size: q.pageSize })}`,
+      `/tickets${qs({ scope: q.scope, search: q.search, status: q.status, priority: q.priority, date_from: q.dateFrom, date_to: q.dateTo, circle: q.circle, areaManager: q.areaManager, week: q.week, month: q.month, gp: q.gp, progressDate: q.progressDate, page: q.page, page_size: q.pageSize })}`,
     ),
   myWeeks: () => request("/tickets/my-weeks"),
   get: (id) => request(`/tickets/${id}`),
@@ -281,6 +281,10 @@ export const httpTicketApi: TicketApi = {
   markNotificationsRead: () => request("/tickets/notifications/read", { method: "POST" }),
   attachmentUrl: (id, inline) => `${API_BASE}/tickets/attachments/${id}${inline ? "?inline=true" : ""}`,
   getTaskAreaManagers: (week) => request(`/tickets/task/area-managers${qs({ week })}`),
+  getPlanChanges: () => request(`/tickets/plan-changes`),
+  applyPlanChanges: (month, ids) => request(`/tickets/plan-changes`, { method: "POST", body: JSON.stringify({ month, ids }) }),
+  getTaskMonths: () => request(`/tickets/task/months`),
+  getTaskMonthPreview: (am, month, circle, withNoAm) => request(`/tickets/task/month-preview${qs({ am, month, circle, withNoAm: withNoAm ? "true" : undefined })}`),
   getTaskPreview: (am, week, circle, withNoAm) => request(`/tickets/task/preview${qs({ am, week, circle, withNoAm: withNoAm ? "true" : undefined })}`),
   submitProgress: (id, items, note) => request(`/tickets/${id}/progress`, { method: "POST", body: JSON.stringify({ items, note: note || null }) }),
   submitProgressForm: (id, items, note, proofs, onProgress, newGps) => {
@@ -307,7 +311,7 @@ export const httpTicketApi: TicketApi = {
   feCheck: (id, body) => request(`/tickets/${id}/fe-check`, { method: "POST", body: JSON.stringify(body) }),
   progressFileUrl: (id, inline) => `${API_BASE}/tickets/progress-files/${id}${inline ? "?inline=true" : ""}`,
   getGpMonitorSummary: (f, basis) => request(`/tickets/gp-monitor/summary${qs({ ...f, basis })}`),
-  getTicketReport: (q) => request(`/tickets/report${qs({ week: q.week, circle: q.circle })}`),
+  getTicketReport: (q) => request(`/tickets/report${qs({ week: q.week, month: q.month, circle: q.circle })}`),
   listGpMonitor: (q) =>
     request(`/tickets/gp-monitor${qs({ ...q, desc: q.desc === undefined ? undefined : String(q.desc), page_size: q.pageSize, pageSize: undefined })}`),
   getGpMonitorDetail: (gpCode) => request(`/tickets/gp-monitor/gps/${encodeURIComponent(gpCode)}`),

@@ -104,6 +104,9 @@ def gp_lists(db: Session, user: CurrentUser) -> dict[str, Any]:
             .order_by(Ticket.id.desc())
         )
     )
+    from .units import PersonTickets
+
+    units = PersonTickets(db, {t.id for t in tickets})
     letter: list[dict[str, Any]] = []
     amc: list[dict[str, Any]] = []
     for t in tickets:
@@ -117,7 +120,7 @@ def gp_lists(db: Session, user: CurrentUser) -> dict[str, Any]:
             if g.letter_date is None and g.amc_on is None:
                 continue
             row = {
-                "ticketId": t.id, "gpId": g.id, "ticket": t.code or f"TKT-{t.id:06d}", "ticketStatus": t.status, "week": task.week_code,
+                "ticketId": t.id, "gpId": g.id, "ticket": t.code or f"TKT-{t.id:06d}", "unit": units.code(g, "COH", user.name), "ticketStatus": t.status, "week": task.week_code,
                 "gpCode": g.gp_code, "gpName": g.gp_name, "circle": g.circle, "district": g.district, "block": g.block,
                 "areaManager": task.am_name, "fieldEngineer": g.fe_name,
                 "targetDate": (g.planned_date or task.week_end).isoformat(), "targetFromWeek": g.planned_date is None,
@@ -160,12 +163,12 @@ def workbook(rows: list[dict[str, Any]], kind: str, user_name: str) -> bytes:
 
     base = len(cols)  # ticket hierarchy columns after every existing column
     cols += [h for h, _w in HIER_COLS]
-    widths = [6, 14, 9, 12, 24, 14, 16, 18, 22, 22, 13, 16, 16][:base] + [14] * (base - 13 if base > 13 else 0) + [w for _h, w in HIER_COLS]
+    widths = [6, 20, 9, 12, 24, 14, 16, 18, 22, 22, 13, 16, 16][:base] + [14] * (base - 13 if base > 13 else 0) + [w for _h, w in HIER_COLS]
     for j, h in enumerate(cols):
         ws.write(3, j, h, head)
         ws.set_column(j, j, widths[j] if j < len(widths) else 14)
     for i, r in enumerate(rows, start=4):
-        vals: list[Any] = [i - 3, r["ticket"], (r["week"] or "").replace("W-", "Week "), r["gpCode"], r["gpName"], r["circle"], r["district"] or "", r["block"] or "",
+        vals: list[Any] = [i - 3, r.get("unit") or r["ticket"], (r["week"] or "").replace("W-", "Week "), r["gpCode"], r["gpName"], r["circle"], r["district"] or "", r["block"] or "",
                            r["areaManager"] or "", r["fieldEngineer"] or "Not mapped", r["targetDate"]]
         if kind == "amc":
             vals.append(r["letterDate"])

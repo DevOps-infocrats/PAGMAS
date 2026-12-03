@@ -256,6 +256,13 @@ def _col(c: int) -> str:
     return s
 
 
+STATUS_MONTHS = {
+    n: i
+    for i, names in enumerate((("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",), ("jun", "june"), ("jul", "july"), ("aug", "august"), ("sep", "sept", "september"), ("oct", "october"), ("nov", "november"), ("dec", "december")), start=1)
+    for n in names
+}
+
+
 def _parse_gp_sheet(grid: Grid, out: ParsedWorkbook, cmap: ColumnMap | None = None, sheet: str = GP_SHEET) -> None:
     cmap = cmap or load_column_map()
     hdr = find_header_row(grid, cmap.gp, GP_HEADER_ANCHORS)
@@ -278,6 +285,8 @@ def _parse_gp_sheet(grid: Grid, out: ParsedWorkbook, cmap: ColumnMap | None = No
         if c not in used:
             out.unknown_columns.append(label)
     out.missing_optional = [k for k in cmap.gp if k not in cols]
+    # month status columns ("April" … "Dec"): OPERATIONAL / DOWN / blank – one-time up of the O&M e-mail counts any text
+    status_cols = {c: STATUS_MONTHS[label] for c, h in enumerate(header) if c not in period_cols and (label := (_text(h) or "").lower()) in STATUS_MONTHS}
     daily = periods["daily"]
     last_day = max(d for _, d in daily)
 
@@ -335,7 +344,7 @@ def _parse_gp_sheet(grid: Grid, out: ParsedWorkbook, cmap: ColumnMap | None = No
             warn("BLOCK_MISSING", f"{', '.join(missing_loc).capitalize()} missing - shown as UNKNOWN", "Block Code" if not location["block_code"] else None)
 
         nums: dict[str, float | None] = {}
-        for key, label in (("bbnl_km", "BBNL Live KM"), ("bsnl_km", "BSNL Live KM"), ("total_rkm", "TOTAL RKM")):
+        for key, label in (("bbnl_km", "BBNL Live KM"), ("bsnl_km", "BSNL Live KM"), ("total_rkm", "TOTAL RKM"), ("hoto_km", "Hoto KM")):
             val, ok = _number(cell(row, key))
             if not ok:
                 warn("INVALID_NUMBER", f"{label} '{cell(row, key)}' is not a number", label)
@@ -402,6 +411,8 @@ def _parse_gp_sheet(grid: Grid, out: ParsedWorkbook, cmap: ColumnMap | None = No
                 "olt_location": olt.upper() if olt else None,
                 "bbnl_km": nums["bbnl_km"],
                 "bsnl_km": nums["bsnl_km"],
+                "up_months": ",".join(str(m) for c, m in sorted(status_cols.items(), key=lambda x: x[1]) if c < len(row) and not is_blank(row[c])) or None,
+                "hoto_km": nums["hoto_km"],
                 "total_rkm": nums["total_rkm"],  # blank = not reported (sums skip it); never invented as 0
                 "hoto_date": dates["hoto_date"],
                 "lms_amc_date": dates["lms_amc_date"],
@@ -433,6 +444,7 @@ def _parse_gp_sheet(grid: Grid, out: ParsedWorkbook, cmap: ColumnMap | None = No
                     "letter_status": _text(cell(row, "plan_letter_status")),
                     "letter_date": plan_dates["plan_letter_date"],
                     "approval_status": _text(cell(row, "plan_approval_status")),
+                    "plan_week": (_text(cell(row, "plan_week")) or "")[:20] or None,
                 }
             )
 

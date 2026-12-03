@@ -6,6 +6,7 @@ import { ErrorState } from "@/components/feedback/states";
 import { SearchableSelect } from "@/components/filters/searchable-select";
 import { useMeta } from "@/components/providers/data-provider";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, Select } from "@/components/ui/overlays";
 import { Input, Label } from "@/components/ui/primitives";
 import { useApiQuery } from "@/hooks/use-api-query";
@@ -66,6 +67,14 @@ export function GenerateTicketDialog({
   const [taskOn, setTaskOn] = useState(false);
   const [taskWeek, setTaskWeek] = useState<string | undefined>(undefined);
   const week = taskWeek ?? meta?.latestWeekId;
+  // GP-wise task: one week (as always) or every week of a month in one go
+  const [wholeMonth, setWholeMonth] = useState(false);
+  const [taskMonth, setTaskMonth] = useState<string | undefined>(undefined);
+  const monthsQ = useApiQuery(open && taskOn && wholeMonth ? "ticket-task-months" : null, () => ticketApi.getTaskMonths());
+  const months = monthsQ.data?.months ?? [];
+  const thisMonth = new Date().toLocaleDateString("en-CA").slice(0, 7);
+  const month = taskMonth ?? (months.find((m) => m.id === thisMonth) ?? months[0])?.id;
+  const monthLabel = months.find((m) => m.id === month)?.label;
   const dir = useApiQuery(open && week ? `ticket-dir:${circle ?? ""}:${week}` : null, () => ticketApi.getDirectory(circle ?? null, week));
   const d = dir.data ?? dir.staleData;
   const here = d && d.circle === (circle ?? null) ? d : undefined; // people of the selected circle only
@@ -95,7 +104,7 @@ export function GenerateTicketDialog({
   /** the Area Manager whose ticket an FE is on (same rule as the backend) */
   const home = (f: Picked) => (f.typed ? f.am : f.am === NO_AM && owner ? owner.name : f.am);
   const feOnlyAms = [...new Set(pickedFes.map(home).filter((h): h is string => !!h && !amNames.has(h)))];
-  const weekLabel = week?.replace("W-", "Week ");
+  const weekLabel = wholeMonth ? (monthLabel ?? "the month") : week?.replace("W-", "Week ");
 
   const add = (p: Picked) => {
     setPicked((cur) => (p.role === "AM" ? pruneFes([...cur, p]) : [...cur, p]));
@@ -115,7 +124,7 @@ export function GenerateTicketDialog({
   const amRow = (name: string) => here?.am.find((a) => a.name === name);
   const feRow = (f: Picked) => here?.fe.find((x) => x.am === f.am && feKey(x) === feKey(f));
   // no target GP in the week: the ticket is still created (0 GPs – the FE can add GPs found in the field)
-  const noGps = taskOn
+  const noGps = taskOn && !wholeMonth
     ? [
         ...pickedAms.filter((a) => (a.typed ? (noAm?.weekGps ?? 0) === 0 : !a.withNoAm && (amRow(a.name)?.weekGps ?? 1) === 0)),
         ...pickedFes.filter((f) => !f.typed && (feRow(f)?.weekGps ?? 1) === 0),
@@ -123,7 +132,7 @@ export function GenerateTicketDialog({
     : [];
   // the week's target GPs without an Area Manager that no ticket gets (nobody takes them and their FE is not selected)
   const leftover = (() => {
-    if (!taskOn || !noAm || owner) return null;
+    if (!taskOn || wholeMonth || !noAm || owner) return null;
     const fes = (here?.fe ?? []).filter((f) => f.am === NO_AM && f.weekGps > 0 && !pickedFes.some((p) => p.am === NO_AM && feKey(p) === feKey(f)));
     const gps = fes.reduce((n, f) => n + f.weekGps, 0) + noAm.unmappedFeGps;
     return gps > 0 ? { fes: fes.length, gps } : null;
@@ -138,7 +147,9 @@ export function GenerateTicketDialog({
       ? null
       : pickedAms.length === 0 && pickedFes.length === 0
         ? "Add at least one Area Manager or Field Engineer for the GP-wise task"
-        : null,
+        : wholeMonth && !month
+          ? "Select the month"
+          : null,
     reach: sendEmail
       ? null
       : taskOn && amsWithoutAccount.length
@@ -156,6 +167,8 @@ export function GenerateTicketDialog({
     setCircle(undefined);
     setTaskOn(false);
     setTaskWeek(undefined);
+    setWholeMonth(false);
+    setTaskMonth(undefined);
     setPicked([]);
     setOtherUserId(null);
     setSendEmail(false);
@@ -184,7 +197,7 @@ export function GenerateTicketDialog({
         subject: subject.trim(),
         description: description.trim(),
         priority,
-        ...(taskOn && week ? { task: { week } } : {}),
+        ...(taskOn ? (wholeMonth && month ? { task: { month } } : week ? { task: { week } } : {}) : {}),
       });
       reset();
       onCreated({ codes: r.tickets.map((x) => x.code), emailQueued: r.emailQueued });
@@ -286,7 +299,7 @@ export function GenerateTicketDialog({
               onAdd={add}
               onRemove={remove}
             />
-            <FrtSection
+            {!(taskOn && wholeMonth) && <FrtSection
               circle={circle}
               week={week}
               taskOn={taskOn}
@@ -294,7 +307,7 @@ export function GenerateTicketDialog({
                 ...pickedAms.map((a) => ({ key: `am:${a.name}:${a.typed ? 1 : 0}:${a.withNoAm ? 1 : 0}`, am: a.typed ? NO_AM : a.name, title: a.name, withNoAm: !!a.withNoAm })),
                 ...feOnlyAms.map((am) => ({ key: `fe:${am}`, am, title: `FE ${pickedFes.filter((f) => home(f) === am).map((f) => f.name).join(", ")} (${am})`, fes: pickedFes.filter((f) => home(f) === am) })),
               ]}
-            />
+            />}
             <ManualSection picked={picked} accounts={accounts} disabled={busy} onAdd={add} onRemove={remove} />
             <div className="grid gap-2 rounded-lg border border-border px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
               <SearchableSelect
@@ -341,15 +354,60 @@ export function GenerateTicketDialog({
             )}
             {taskOn && (
               <div className="space-y-3 border-t border-border px-3 py-3">
-                <div className="max-w-[12rem] space-y-1">
-                  <span className="text-xs font-semibold text-foreground/75">Week *</span>
-                  <Select ariaLabel="Week" value={week} onValueChange={setTaskWeek} options={weekOptions} className="w-full" disabled={busy} />
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="space-y-1">
+                    <span className="block text-xs font-semibold text-foreground/75">Generate for</span>
+                    <Segmented<"week" | "month">
+                      ariaLabel="Generate for"
+                      value={wholeMonth ? "month" : "week"}
+                      onChange={(v) => setWholeMonth(v === "month")}
+                      options={[
+                        { value: "week", label: "One week" },
+                        { value: "month", label: "Whole month" },
+                      ]}
+                    />
+                  </div>
+                  {wholeMonth ? (
+                    <div className="w-48 space-y-1">
+                      <span className="text-xs font-semibold text-foreground/75">Month *</span>
+                      <Select key={months.length ? "ready" : "loading"} ariaLabel="Month" value={month} onValueChange={setTaskMonth} options={months.map((m) => ({ value: m.id, label: m.label }))} placeholder="Select a month" className="w-full" disabled={busy} />
+                    </div>
+                  ) : (
+                    <div className="w-48 space-y-1">
+                      <span className="text-xs font-semibold text-foreground/75">Week *</span>
+                      <Select ariaLabel="Week" value={week} onValueChange={setTaskWeek} options={weekOptions} className="w-full" disabled={busy} />
+                    </div>
+                  )}
                 </div>
+                {wholeMonth && (
+                  <p className="text-[0.75rem] text-muted-foreground">
+                    One ticket per week for every Area Manager – the GPs whose Planned Date falls in the month, in the week written in the Excel (Week column). GPs that already have a ticket are left out. GPs added to the file later appear as plan changes on Admin Tickets. Every ticket sends its own e-mail.
+                  </p>
+                )}
+                {monthsQ.error && <p className="text-xs text-critical-text">{monthsQ.error.message}</p>}
                 {pickedAms.length === 0 && pickedFes.length === 0 ? (
                   <p className="text-[0.78125rem] text-muted-foreground">Add one or more Area Managers or Field Engineers above – their GPs appear here.</p>
                 ) : (
                   circle &&
-                  week && (
+                  (wholeMonth ? (
+                    month && (
+                      <>
+                        {pickedAms.map((a) => (
+                          <MonthPreview
+                            key={`${a.name}:${month}:${a.typed ? "acting" : a.withNoAm ? "with" : "own"}`}
+                            am={a.typed ? NO_AM : a.name}
+                            title={a.typed ? `${a.name} (acting AM – GPs without an Area Manager)` : a.withNoAm ? `${a.name} + GPs without an Area Manager` : a.name}
+                            withNoAm={!!a.withNoAm}
+                            circle={circle}
+                            month={month}
+                          />
+                        ))}
+                        {feOnlyAms.map((am) => (
+                          <MonthPreview key={`fe-only:${am}:${month}`} am={am} circle={circle} month={month} onlyFes={pickedFes.filter((f) => home(f) === am)} />
+                        ))}
+                      </>
+                    )
+                  ) : week && (
                     <>
                       {pickedAms.map((a) => (
                         <AmPreview
@@ -367,7 +425,7 @@ export function GenerateTicketDialog({
                         <AmPreview key={`fe-only:${am}:${week}`} am={am} circle={circle} week={week} fes={pickedFes.filter((f) => home(f) === am)} feOnly />
                       ))}
                     </>
-                  )
+                  ))
                 )}
                 {noGps.length > 0 && (
                   <p role="status" className="rounded-md bg-muted/60 px-2.5 py-1.5 text-[0.75rem] text-muted-foreground">
@@ -443,7 +501,7 @@ export function GenerateTicketDialog({
           )}
           <div className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-[0.75rem] text-muted-foreground">
-              {taskOn && ticketCount > 1 ? `${ticketCount} tickets will be created (one per Area Manager).` : picked.length + (otherUser ? 1 : 0) > 0 ? `${picked.length + (otherUser ? 1 : 0)} recipient${picked.length + (otherUser ? 1 : 0) === 1 ? "" : "s"} selected.` : ""}
+              {taskOn && wholeMonth ? `Whole month${monthLabel ? ` ${monthLabel}` : ""}: one ticket per week and Area Manager.` : taskOn && ticketCount > 1 ? `${ticketCount} tickets will be created (one per Area Manager).` : picked.length + (otherUser ? 1 : 0) > 0 ? `${picked.length + (otherUser ? 1 : 0)} recipient${picked.length + (otherUser ? 1 : 0) === 1 ? "" : "s"} selected.` : ""}
             </p>
             <div className="flex justify-end gap-2">
               <Button
@@ -1025,6 +1083,70 @@ function FeSection({
   );
 }
 
+/** Whole month: the weekly tickets one Area Manager (or, with `onlyFes`, only these FEs) will get – GPs per week. */
+function MonthPreview({ am, title, withNoAm = false, circle, month, onlyFes }: { am: string; title?: string; withNoAm?: boolean; circle: string; month: string; onlyFes?: Picked[] }) {
+  const q = useApiQuery(`task-month-preview:${month}:${circle}:${am}:${withNoAm ? 1 : 0}`, () => ticketApi.getTaskMonthPreview(am, month, circle, withNoAm));
+  const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "UTC" });
+  const keys = onlyFes && new Set(onlyFes.map((f) => feKey(f)));
+  const rows = (q.data?.weeks ?? []).map((w) => ({ ...w, n: keys ? w.fes.filter((f) => f.name && keys.has(feKey({ name: f.name, mappedEmail: f.email }))).reduce((a, f) => a + f.gps, 0) : w.gps }));
+  const total = rows.reduce((a, w) => a + w.n, 0);
+  const taken = rows.reduce((a, w) => a + w.taken, 0);
+  const tickets = rows.filter((w) => w.n > 0).length;
+  return (
+    <div className="rounded-md border border-border">
+      <p className="px-3 py-2 text-[0.78125rem]">
+        <b>{onlyFes ? `${onlyFes.map((f) => `FE ${f.name}`).join(", ")} (${am})` : (title ?? am)}</b>{" "}
+        {q.error ? (
+          <span className="text-critical-text">· {q.error.message}</span>
+        ) : !q.data ? (
+          <span className="text-muted-foreground">· loading GPs…</span>
+        ) : total === 0 ? (
+          <span className="text-warning-text">· no new GP in {q.data.label} – no ticket</span>
+        ) : (
+          <span className="text-muted-foreground">
+            · {q.data.label}: {total} GP{total === 1 ? "" : "s"} → {tickets} ticket{tickets === 1 ? "" : "s"}
+          </span>
+        )}
+      </p>
+      {!!q.data?.noWeek && !onlyFes && (
+        <p className="border-t border-border bg-warning-soft px-3 py-1.5 text-[0.75rem] text-warning-text">
+          {q.data.noWeek} GP{q.data.noWeek === 1 ? " has" : "s have"} no week in the Excel (Week column) – no ticket until it is filled.
+        </p>
+      )}
+      {q.data && (total > 0 || taken > 0) && (
+        <div className="overflow-x-auto border-t border-border">
+          <table className="w-full min-w-[32rem] text-[0.75rem]">
+            <thead className="bg-muted">
+              <tr className="text-[0.6875rem] font-semibold text-muted-foreground">
+                <th className="px-2 py-1 text-left">Week</th>
+                <th className="px-2 py-1 text-left" title="First and last Planned Date of the week (Week column of the Excel), within the month">Planned dates</th>
+                <th className="px-2 py-1 text-right" title="GPs planned on these days without a ticket">GPs</th>
+                <th className="px-2 py-1 text-right" title="Planned GPs that already have a ticket – left out">Already on a ticket</th>
+                <th className="px-2 py-1 text-left">Ticket</th>
+              </tr>
+            </thead>
+            <tbody className="tabular">
+              {rows.map((w) => (
+                <tr key={w.start} className="border-t border-border">
+                  <td className="whitespace-nowrap px-2 py-1 font-medium">
+                    Week {w.number}
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-1">
+                    {day(w.from)} – {day(w.to)}
+                  </td>
+                  <td className="px-2 py-1 text-right font-semibold">{w.n}</td>
+                  <td className="px-2 py-1 text-right">{w.taken || "—"}</td>
+                  <td className="px-2 py-1">{w.n > 0 ? <span className="text-good-text">1 ticket</span> : <span className="text-muted-foreground">No GP – no ticket</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** GPs one Area Manager's task ticket will get (same rows the backend attaches): every GP of the AM, or – without the
  * Area Manager (`feOnly`) – only the selected FEs' GPs. Shows the AM's and every mapped FE's weekly target, Ready (Ach
  * Date), AMC converted (AMC Date) and remaining, and the GP-wise rows behind them, to check before generating. */
@@ -1073,11 +1195,14 @@ function AmPreview({
           ) : !q.data ? (
             <span className="text-muted-foreground">· loading GPs…</span>
           ) : rows.length === 0 ? (
-            <span className="text-warning-text">· no target GP this week – the ticket is still created (0 GPs)</span>
+            <span className="text-warning-text">
+              {q.data.leftOut ? `· all ${q.data.leftOut} GPs of the week already have a ticket (whole month)` : "· no target GP this week – the ticket is still created (0 GPs)"}
+            </span>
           ) : (
             <span className="text-muted-foreground">
               · {rows.length} GPs in the ticket (this week&apos;s target)
               {s && <> · Week {s.week.number} ({dmy(s.week.start)} – {dmy(s.week.end)})</>}
+              {!!q.data.leftOut && <> · {q.data.leftOut} already on a ticket (whole month) – left out</>}
               {!feOnly && unmapped > 0 && <span className="text-warning-text"> · {unmapped} GP{unmapped === 1 ? "" : "s"} without an FE in the Escalation Matrix</span>}
             </span>
           )}

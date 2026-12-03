@@ -553,7 +553,7 @@ def _load() -> Store:
         gps = pd.read_sql(text("SELECT * FROM gps WHERE dataset_id = :d"), conn, params={"d": meta[0]})
         avail = _availability(conn, meta[0])
         amc_plan = pd.read_sql(
-            text("SELECT gp_code, category, planned_date, ach_date, current_status, letter_status, letter_date, approval_status FROM gp_amc_plan WHERE dataset_id = :d"),
+            text("SELECT gp_code, category, planned_date, ach_date, current_status, letter_status, letter_date, approval_status, plan_week FROM gp_amc_plan WHERE dataset_id = :d"),
             conn,
             params={"d": meta[0]},
         )
@@ -585,7 +585,7 @@ def _load() -> Store:
     weekly, monthly, monthly_amc = _wide(avail["W"], idx), _wide(avail["M"], idx), _wide(avail["MA"], idx)
     stamp = _history_stamp()  # before reading the history: a change during the load triggers one more reload
     weeks, weekly, monthly, monthly_amc, history_weeks, history_months = _with_period_history(weeks, weekly, monthly, monthly_amc, idx, meta[3])
-    return Store(
+    store = Store(
         dataset_id=meta[0],
         file_name=meta[1],
         imported_at=meta[2],
@@ -604,6 +604,11 @@ def _load() -> Store:
         master_blocks=mblocks,
         amc_plan=_amc_plan(amc_plan, idx, weeks, meta[3]),
     )
+    # AMC Conversion month close: freeze the months that are over (+ grace days) before the snapshot is served
+    from .amc_plan import close_months
+
+    close_months(store)
+    return store
 
 
 def _with_period_history(weeks: list[Week], weekly: pd.DataFrame, monthly: pd.DataFrame, monthly_amc: pd.DataFrame, idx: pd.Index, as_of: dt.date):

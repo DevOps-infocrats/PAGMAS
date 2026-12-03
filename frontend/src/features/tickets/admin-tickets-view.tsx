@@ -38,6 +38,7 @@ import {
 import { GenerateTicketDialog } from "./generate-ticket-dialog";
 import { CategoryKpiCards, GpMonitorView, categoryFrom } from "./gp-monitor";
 import { CATEGORY } from "./gp-category";
+import { PlanChangesBar } from "./plan-changes";
 import { RecipientsCard } from "./ticket-recipients";
 import { TaskPanel } from "./ticket-task";
 import { HierarchyAdminView, LevelBadge, TicketHierarchyPanel, UnitDialog, UnitStatusBadge } from "./ticket-hierarchy";
@@ -162,9 +163,9 @@ function AdminTickets() {
       ) : treeView ? (
         // ?status= / ?circle= / ?week= (e.g. from the Closed Tickets card) start the list with those filters
         <HierarchyAdminView
-          key={`${params.get("status") ?? ""}|${params.get("circle") ?? ""}|${params.get("week") ?? ""}`}
+          key={`${params.get("status") ?? ""}|${params.get("circle") ?? ""}|${params.get("month") ?? ""}|${params.get("week") ?? ""}`}
           onOpenTicket={(id) => open(id)}
-          initial={{ status: params.get("status") || undefined, circle: params.get("circle") || undefined, week: params.get("week") || undefined }}
+          initial={{ status: params.get("status") || undefined, circle: params.get("circle") || undefined, month: params.get("month") || undefined, week: params.get("week") || undefined }}
         />
       ) : (
         <AdminTicketList tick={tick} onOpen={(id) => open(id)} onChanged={changed} />
@@ -176,7 +177,7 @@ function AdminTickets() {
           setCreating(false);
           changed({
             ok: true,
-            text: `${codes.length === 1 ? `Ticket ${codes[0]} was` : `${codes.length} tickets (${codes.join(", ")}) were`} created. Recipients with a dashboard account have been notified${emailQueued ? `; e-mail is being sent to ${emailQueued} recipient${emailQueued === 1 ? "" : "s"} – see the ticket for the delivery status` : " (no e-mail sent)"}.`,
+            text: `${codes.length === 1 ? `Ticket ${codes[0]} was` : `${codes.length} tickets (${codes.length > 8 ? `${codes[0]} … ${codes[codes.length - 1]}` : codes.join(", ")}) were`} created. Recipients with a dashboard account have been notified${emailQueued ? `; e-mail is being sent to ${emailQueued} recipient${emailQueued === 1 ? "" : "s"} – see the ticket for the delivery status` : " (no e-mail sent)"}.`,
           });
         }}
       />
@@ -191,22 +192,26 @@ function AdminKpis({ k, filtered, onWorking, closedHref }: { k?: TicketKpis; fil
   // (one per GP) – and splits them per level in one line. In Progress + Not Started + Closed = Total.
   // (Who works on them – people – is in "Team on these tickets" below.)
   const u = k?.units;
+  // AM tickets = the tickets that have an Area Manager (a ticket sent only FE-wise is not an AM's ticket)
+  const of = (...st: (keyof TicketKpis["byStatus"])[]) => (k ? st.reduce((n, x) => n + k.byStatus[x] - (k.noAm?.[x] ?? 0), 0) : 0);
   const am = {
-    total: k?.total ?? 0,
-    progress: k ? k.byStatus.IN_PROGRESS + k.byStatus.PENDING_REVIEW + k.byStatus.CHANGES_REQUESTED : 0,
-    open: k?.byStatus.OPEN ?? 0,
-    closed: k?.byStatus.CLOSED ?? 0,
+    total: of("OPEN", "IN_PROGRESS", "PENDING_REVIEW", "CHANGES_REQUESTED", "CLOSED"),
+    progress: of("IN_PROGRESS", "PENDING_REVIEW", "CHANGES_REQUESTED"),
+    open: of("OPEN"),
+    closed: of("CLOSED"),
   };
-  const lv = (x: "FE" | "FRT") => {
+  const lv = (x: "FE" | "FRT" | "SME" | "COH") => {
     const c = u?.[x];
     return { total: c?.total ?? 0, progress: (c?.IN_PROGRESS ?? 0) + (c?.PENDING_REVIEW ?? 0), open: c?.OPEN ?? 0, closed: c?.CLOSED ?? 0 };
   };
   const fe = lv("FE");
   const frt = lv("FRT");
+  const sme = lv("SME");
+  const coh = lv("COH");
   type Key = "total" | "progress" | "open" | "closed";
-  const sum = (key: Key) => am[key] + fe[key] + frt[key];
-  const split = (key: Key) => (u ? `AM ${formatCount(am[key])} · FE ${formatCount(fe[key])} · FRT ${formatCount(frt[key])}` : `${formatCount(am[key])} AM tickets`);
-  const levels = "AM ticket = one per Area Manager · FE ticket = one per Field Engineer under it · FRT ticket = one per GP of an FRT team.";
+  const sum = (key: Key) => am[key] + fe[key] + frt[key] + sme[key] + coh[key];
+  const split = (key: Key) => (u ? `AM ${formatCount(am[key])} · FE ${formatCount(fe[key])} · FRT ${formatCount(frt[key])}${sme.total ? ` · SME ${formatCount(sme[key])}` : ""}${coh.total ? ` · COH ${formatCount(coh[key])}` : ""}` : `${formatCount(am[key])} AM tickets`);
+  const levels = "AM ticket = one per Area Manager · FE ticket = one per Field Engineer under it · FRT ticket = one per GP of an FRT team · SME / COH ticket = one per SME / COH on it.";
   const scope = filtered ? " Only the tickets matching the filters above." : "";
   return (
     <div className="space-y-2">
@@ -417,7 +422,7 @@ function WorkingTickets({ open, onClose, f, tick, onOpen }: { open: boolean; onC
                       </td>
                       <td className="whitespace-nowrap px-3 py-2">{r.am ?? "—"}</td>
                       <td className="px-3 py-2">
-                        {r.level === "FE" ? r.fe : r.level === "FRT" ? `FRT ${r.frt} · GP ${r.gpCode} ${r.gpName ?? ""}` : <span className="text-muted-foreground">—</span>}
+                        {r.level === "SME" || r.level === "COH" ? r.person : r.level === "FE" ? r.fe : r.level === "FRT" ? `FRT ${r.frt} · GP ${r.gpCode} ${r.gpName ?? ""}` : <span className="text-muted-foreground">—</span>}
                       </td>
                       <td className="px-3 py-2 text-right font-semibold tabular">{r.targetGps ?? "—"}</td>
                       <td className="px-3 py-2">
@@ -458,6 +463,7 @@ function WorkingTickets({ open, onClose, f, tick, onOpen }: { open: boolean; onC
 interface Monitor {
   circle?: string;
   areaManager?: string;
+  month?: string;
   week?: string;
   gp: string;
   progressDate: string;
@@ -474,12 +480,15 @@ function MonitorBar({ value, onChange, tick }: { value: Monitor; onChange: (m: M
     return () => clearTimeout(t);
   }, [gp, value, onChange]);
   const o = opts.data ?? { circles: [], areaManagers: [], weeks: [] };
-  const active = !!(value.circle || value.areaManager || value.week || value.gp || value.progressDate);
+  const months = o.months ?? [];
+  const weeks = months.find((m) => m.id === value.month)?.weeks ?? o.weeks; // only the weeks of the chosen month
+  const active = !!(value.circle || value.areaManager || value.month || value.week || value.gp || value.progressDate);
   return (
-    <div className="grid grid-cols-1 gap-3 border-b border-border bg-muted/30 px-4 py-3 sm:grid-cols-2 xl:grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1.2fr)_minmax(0,0.9fr)_auto]">
+    <div className="grid grid-cols-1 gap-3 border-b border-border bg-muted/30 px-4 py-3 sm:grid-cols-2 xl:grid-cols-[repeat(4,minmax(0,1fr))_minmax(0,1.2fr)_minmax(0,0.9fr)_auto]">
       <SearchableSelect label="Circle" value={value.circle} onChange={(v) => onChange({ ...value, circle: v })} options={o.circles.map((c) => ({ value: c, label: c }))} allowClear clearLabel="All circles" placeholder="All circles" />
       <SearchableSelect label="Area Manager" value={value.areaManager} onChange={(v) => onChange({ ...value, areaManager: v })} options={o.areaManagers.map((c) => ({ value: c, label: c }))} allowClear clearLabel="All Area Managers" placeholder="All Area Managers" />
-      <SearchableSelect label="Week" value={value.week} onChange={(v) => onChange({ ...value, week: v })} options={o.weeks.map((w) => ({ value: w, label: w.replace("W-", "Week ") }))} allowClear clearLabel="All weeks" placeholder="All weeks" />
+      <SearchableSelect label="Month" value={value.month} onChange={(v) => onChange({ ...value, month: v, week: undefined })} options={months.map((m) => ({ value: m.id, label: m.label }))} allowClear clearLabel="All months" placeholder="All months" />
+      <SearchableSelect label="Week" value={value.week} onChange={(v) => onChange({ ...value, week: v })} options={weeks.map((w) => ({ value: w, label: w.replace("W-", "Week ") }))} allowClear clearLabel="All weeks" placeholder="All weeks" />
       <label className="flex min-w-0 flex-col gap-1">
         <span className="text-xs font-semibold text-foreground/75">GP Code / GP Name</span>
         <Input value={gp} onChange={(e) => setGp(e.target.value)} maxLength={100} placeholder="e.g. 0123 or GP name" />
@@ -530,17 +539,19 @@ function AdminTicketList({ tick, onOpen, onChanged }: { tick: number; onOpen: (i
     setMon(m);
     setFilters((f) => ({ ...f, page: 1 }));
   }, []);
-  const q = { ...listQuery(filters), circle: mon.circle, areaManager: mon.areaManager, week: mon.week, gp: mon.gp || undefined, progressDate: mon.progressDate || undefined };
+  const q = { ...listQuery(filters), circle: mon.circle, areaManager: mon.areaManager, month: mon.month, week: mon.week, gp: mon.gp || undefined, progressDate: mon.progressDate || undefined };
   // the KPIs and the GP categories follow the filters (the tickets the list shows)
-  const kf = { search: q.search, status: q.status, priority: q.priority, dateFrom: q.dateFrom, dateTo: q.dateTo, circle: q.circle, areaManager: q.areaManager, week: q.week, gp: q.gp, progressDate: q.progressDate };
+  const kf = { search: q.search, status: q.status, priority: q.priority, dateFrom: q.dateFrom, dateTo: q.dateTo, circle: q.circle, areaManager: q.areaManager, month: q.month, week: q.week, gp: q.gp, progressDate: q.progressDate };
   const kpis = useApiQuery(`tickets-kpis:all:${tick}:${JSON.stringify(kf)}`, () => ticketApi.getKpis("all", kf));
   const gpKpis = useApiQuery(`ticket-gp-categories:${tick}:${JSON.stringify(kf)}`, () => ticketApi.getGpCategories(kf));
   const list = useApiQuery(`tickets:all:${tick}:${JSON.stringify(q)}`, () => ticketApi.list({ scope: "all", ...q }));
   const pathname = usePathname();
   const [workingOpen, setWorkingOpen] = useState(false);
-  const filtered = !!(filters.search || filters.status !== "all" || filters.priority !== "all" || filters.dateFrom || filters.dateTo || mon.circle || mon.areaManager || mon.week || mon.gp || mon.progressDate);
+  const filtered = !!(filters.search || filters.status !== "all" || filters.priority !== "all" || filters.dateFrom || filters.dateTo || mon.circle || mon.areaManager || mon.month || mon.week || mon.gp || mon.progressDate);
   return (
     <>
+      {/* only when the latest master data differs from the whole-month tickets */}
+      <PlanChangesBar tick={tick} onChanged={onChanged} />
       {/* the filters first: the KPIs, the GP categories and the list below follow them */}
       <Card className="overflow-hidden p-0">
         <TicketFilterBar value={filters} onChange={setFilters} searchHint="Ticket ID, user name or subject" withDates />
@@ -557,7 +568,7 @@ function AdminTicketList({ tick, onOpen, onChanged }: { tick: number; onOpen: (i
           onWorking={() => setWorkingOpen(true)}
           // Closed Tickets: every closed AM / FE / FRT ticket – the Ticket hierarchy list with the "Closed" status
           // (the circle and week chosen above go along)
-          closedHref={`${pathname}?${new URLSearchParams({ view: "hierarchy", status: "CLOSED", ...(mon.circle ? { circle: mon.circle } : {}), ...(mon.week ? { week: mon.week } : {}) }).toString()}`}
+          closedHref={`${pathname}?${new URLSearchParams({ view: "hierarchy", status: "CLOSED", ...(mon.circle ? { circle: mon.circle } : {}), ...(mon.month ? { month: mon.month } : {}), ...(mon.week ? { week: mon.week } : {}) }).toString()}`}
         />
       )}
       {gpKpis.error ? (
@@ -710,6 +721,12 @@ function AdminTicketDetail({ id, tick, onChanged }: { id: number; tick: number; 
         </p>
       )}
 
+      {t.task?.planTotals && (
+        <p className="text-[0.8125rem] text-muted-foreground">
+          Plan changes: Original {t.task.planTotals.original} + Added {t.task.planTotals.added} − Moved {t.task.planTotals.moved} − Cancelled {t.task.planTotals.cancelled} ={" "}
+          <b className="text-foreground">{t.task.planTotals.now} GPs</b>
+        </p>
+      )}
       {t.task && <TaskPanel t={t} admin onChanged={(next, n) => (setLocal(next), onChanged(n))} />}
       {t.task && <TicketHierarchyPanel t={t} />}
 

@@ -1,3 +1,4 @@
+from datetime import date
 from functools import lru_cache
 from ipaddress import ip_network
 from pathlib import Path
@@ -79,6 +80,12 @@ class Settings(BaseSettings):
     smtp_approval_emails_enabled: bool = False
     # Master switch of the scheduled AMC Conversion e-mails (off by default).
     amc_report_emails_enabled: bool = False
+    # AMC Conversion month close: a month's Target / GP Ready / GP Achieved per state are frozen (amc_month_close) once
+    # a file whose data date is at least this many days after the month end is loaded. Later files never change them.
+    amc_month_close_enabled: bool = True
+    amc_month_close_grace_days: int = 3
+    # SME / COH tickets (app.tickets.units): GP-wise tickets generated from this day on get them; older ones stay as they are.
+    ticket_sme_coh_from: date = date(2026, 12, 2)
     # Master switch of the scheduled O&M Daily Dashboard e-mails (off by default; separate from the AMC switch).
     # "Send test mail" works without it; scheduled sending needs it AND the setting switched on in Mail Configuration.
     om_daily_emails_enabled: bool = False

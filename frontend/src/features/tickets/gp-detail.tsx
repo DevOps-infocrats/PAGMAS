@@ -9,7 +9,7 @@ import { useApiQuery } from "@/hooks/use-api-query";
 import { ticketApi, type GpReviewAction, type GpReviewRecord, type GpReviewRole, type GpTimelineEvent, type TicketDetail, type TicketTask, type TicketTaskGp } from "@/lib/api";
 import { cn } from "@/lib/utils/cn";
 import { CATEGORY, GpCategoryBadge } from "./gp-category";
-import { ticketDay, ticketTime, type Notice } from "./ticket-parts";
+import { ownGpTicket, ticketDay, ticketTime, type Notice } from "./ticket-parts";
 import { ProofList } from "./ticket-proof";
 import { REVIEW_STAGE, ReviewDialog, canStep, stageOf } from "./ticket-review";
 
@@ -116,7 +116,7 @@ export function SmeGpTable({
                       className="size-4 accent-[var(--primary)] disabled:opacity-30"
                     />
                   </td>
-                  <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{t.code}</td>
+                  <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{ownGpTicket(t, g.id)}</td>
                   <td className="px-3 py-2">
                     <button type="button" onClick={() => setOpen(g.id)} className="font-semibold text-primary hover:underline">
                       {g.gpCode}
@@ -308,7 +308,7 @@ export function GpDetailDialog({
                   GP {g.gpCode} – {g.gpName}
                 </DialogTitle>
                 <DialogDescription className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                  {t.code} · {week(task)} · <StageBadge g={g} />
+                  {ownGpTicket(t, g.id)} · {week(task)} · <StageBadge g={g} />
                 </DialogDescription>
               </div>
 
@@ -317,7 +317,7 @@ export function GpDetailDialog({
               <Section n={1} title="GP Information">
                 <Fields
                   rows={[
-                    ["Ticket ID", t.code],
+                    ["Ticket ID", ownGpTicket(t, g.id)],
                     ["GP Code / Name", `${g.gpCode} – ${g.gpName}`],
                     ["Circle", g.circle],
                     ["District / Block", `${g.district ?? "—"} / ${g.block ?? "—"}`],

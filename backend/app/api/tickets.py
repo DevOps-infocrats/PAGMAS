@@ -13,17 +13,17 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Path, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..analytics.store import Store, get_store
 from ..db import get_db
-from ..models import Ticket, TicketAttachment, TicketProgressFile, TicketRecipient, TicketTask, TicketTaskGp
+from ..models import Ticket, TicketAttachment, TicketMonth, TicketProgressFile, TicketRecipient, TicketTask, TicketTaskGp
 from ..security.deps import CurrentUser, audit
 from ..security.deps import get_current_user as _session_user
 from ..security.roles import area_circles, as_ticket_admin, circle_key, require_page
-from ..tickets import directory, files, mailer, monitor, service, units  # units: also registers the hierarchy Session hook
+from ..tickets import directory, files, mailer, monitor, period, plan_changes, service, units  # units: also registers the hierarchy Session hook
 from ..tickets import task as tasks
 from ..tickets.service import PRIORITIES, STATUSES, TicketError, Upload
 
@@ -81,7 +81,15 @@ class TaskIn(BaseModel):
     Matrix name). With recipients, every selected Area Manager gets their own task ticket."""
 
     amName: str | None = Field(default=None, min_length=1, max_length=160)
-    week: str = Field(pattern=r"^W-\d{1,2}$")
+    week: str | None = Field(default=None, pattern=r"^W-\d{1,2}$")
+    # whole month ("2026-12") instead of a week: the weekly tickets of every week of the month (app.tickets.period)
+    month: str | None = Field(default=None, pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")
+
+    @model_validator(mode="after")
+    def _one_period(self) -> TaskIn:
+        if (self.week is None) == (self.month is None):
+            raise ValueError("Select either a week or a month")
+        return self
 
 
 class RecipientIn(BaseModel):
@@ -161,6 +169,11 @@ def _week_ok(store: Store, week: str) -> None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Unknown week {week}")
 
 
+def _month_ok(store: Store, month: str) -> None:
+    if month not in {m["id"] for m in period.month_options(store)}:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"No tickets can be generated for {period.label(month)}")
+
+
 class CloseIn(BaseModel):
     comment: str | None = Field(default=None, max_length=5_000)
     # GP-wise task with GPs the Area Manager has not approved yet: close anyway (comment = the reason, recorded)
@@ -182,12 +195,13 @@ def _list_filters(
     week: Annotated[str | None, Query(pattern=r"^W-\d{1,2}$")] = None,
     gp: Annotated[str | None, Query(max_length=100)] = None,
     progress_date: Annotated[dt.date | None, Query(alias="progressDate")] = None,
+    month: Annotated[str | None, Query(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")] = None,
 ) -> dict:
     """The Admin Tickets list filters (same names as GET /tickets) – for its KPIs and GP categories; only those given."""
     if date_from and date_to and date_from > date_to:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The 'from' date is after the 'to' date")
     f = {"search": search, "status": status_, "priority": priority, "date_from": date_from, "date_to": date_to, "circle": circle,
-         "area_manager": area_manager, "week": week, "gp": gp, "progress_date": progress_date}
+         "area_manager": area_manager, "week": week, "gp": gp, "progress_date": progress_date, "month": month}
     return {k: v for k, v in f.items() if v not in (None, "")}
 
 
@@ -205,6 +219,10 @@ def kpis(scope: Scope = "mine", f: dict = Depends(_list_filters), user: CurrentU
         out["people"]["matrix"] = _matrix_totals(f.get("circle"), user.circles)
         # ticket hierarchy: the FE / FRT tickets under these AM tickets, per status (a new field – nothing above changes)
         out["units"] = units.level_counts(db, ids)
+        # tickets without an Area Manager per status: the cards do not count them as AM tickets (a new field)
+        out["noAm"] = {}
+        for st in service.no_am_ids(db, ids).values():
+            out["noAm"][st] = out["noAm"].get(st, 0) + 1
     return out
 
 
@@ -244,20 +262,22 @@ def gp_categories(f: dict = Depends(_list_filters), user: CurrentUser = Depends(
 def working(f: dict = Depends(_list_filters), user: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)) -> dict:
     """Admin Tickets – "Tickets in Progress": the tickets (of the list filters) someone works on – who, what was done."""
     ids = service.filtered_ids(db, user.circles, f)
+    no_am = service.no_am_ids(db, ids)
     # items: the AM tickets someone has worked on, with who / what (as before); tickets: exactly the tickets the
     # "Tickets in Progress" card counts – AM, FE and FRT (ticket hierarchy, app.tickets.units)
-    return {"items": service.working_tickets(db, ids), "tickets": units.in_progress(db, ids)}
+    return {"items": service.working_tickets(db, ids), "tickets": [r for r in units.in_progress(db, ids) if r["level"] != "AM" or r["ticketId"] not in no_am]}
 
 
 # ---------------------------------------------------------------- ticket hierarchy: AM -> FE -> FRT (app.tickets.units)
 @router.get("/hierarchy")
 def hierarchy(
-    level: Annotated[Literal["AM", "FE", "FRT"] | None, Query()] = None,
+    level: Annotated[Literal["AM", "FE", "FRT", "SME", "COH"] | None, Query()] = None,
     status_: Annotated[Literal["OPEN", "IN_PROGRESS", "PENDING_REVIEW", "CHANGES_REQUESTED", "CLOSED"] | None, Query(alias="status")] = None,
     search: Annotated[str | None, Query(max_length=100)] = None,
     am: Annotated[str | None, Query(max_length=160)] = None,
     fe: Annotated[str | None, Query(max_length=160)] = None,
     frt: Annotated[str | None, Query(max_length=60)] = None,
+    month: Annotated[str | None, Query(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")] = None,
     gp: Annotated[str | None, Query(max_length=100)] = None,
     circle: Annotated[str | None, Query(max_length=80)] = None,
     week: Annotated[str | None, Query(pattern=r"^W-\d{1,2}$")] = None,
@@ -271,7 +291,7 @@ def hierarchy(
     """Admin: every AM, FE and FRT ticket in one list (read only) – search by any ticket ID, filters, counts per level."""
     if date_from and date_to and date_from > date_to:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The 'from' date is after the 'to' date")
-    f = {"level": level, "status": status_, "search": search, "am": am, "fe": fe, "frt": frt, "gp": gp, "circle": circle, "week": week, "date_from": date_from, "date_to": date_to}
+    f = {"month": month, "level": level, "status": status_, "search": search, "am": am, "fe": fe, "frt": frt, "gp": gp, "circle": circle, "week": week, "date_from": date_from, "date_to": date_to}
     return units.listing(db, user.circles, f, page, page_size)
 
 
@@ -329,6 +349,7 @@ def list_tickets(
     week: Annotated[str | None, Query(pattern=r"^W-\d{1,2}$")] = None,
     gp: Annotated[str | None, Query(max_length=100)] = None,
     progress_date: Annotated[dt.date | None, Query(alias="progressDate")] = None,
+    month: Annotated[str | None, Query(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")] = None,
     page: Annotated[int, Query(ge=1, le=100_000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     user: CurrentUser = Depends(get_current_user),
@@ -349,6 +370,7 @@ def list_tickets(
         week=week,
         gp=gp,
         progress_date=progress_date,
+        month=month,
         page=page,
         page_size=page_size,
         circles=user.circles if scope == "all" else None,
@@ -417,6 +439,8 @@ def create(body: TicketIn, request: Request, background: BackgroundTasks, admin:
         return _generate(body, request, background, admin, db)
     if body.assigneeId is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Select the user or the Circle and recipients of the ticket")
+    if body.task is not None and body.task.month:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "A whole month is generated with a Circle and its recipients")
     if body.task is not None and not body.task.amName:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Select the Area Manager of the GP-wise task")
     task = None
@@ -437,12 +461,15 @@ def _generate(body: TicketIn, request: Request, background: BackgroundTasks, adm
     if not body.circle:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Select the Circle / State")
     store = get_store()  # the whole dataset (admins are never limited to areas)
-    week = body.task.week if body.task else store.weeks[-1].code
+    month = body.task.month if body.task else None
+    if month:
+        _month_ok(store, month)
+    week = (body.task.week if body.task else None) or store.weeks[-1].code  # whole month: only to check the names
     _week_ok(store, week)
     try:
         made = service.generate(
             db, admin, store, subject=body.subject, description=body.description, priority=body.priority, circle=body.circle,
-            items=[r.model_dump() for r in body.recipients], assignee_id=body.assigneeId, week=week, task=body.task is not None, send_email=body.sendEmail,
+            items=[r.model_dump() for r in body.recipients], assignee_id=body.assigneeId, week=week, task=body.task is not None, send_email=body.sendEmail, month=month,
         )
     except TicketError as exc:
         raise _fail(exc) from None
@@ -452,7 +479,7 @@ def _generate(body: TicketIn, request: Request, background: BackgroundTasks, adm
         background.add_task(mailer.deliver, queued)
     for t in made:
         n = db.scalar(select(func.count()).where(TicketRecipient.ticket_id == t.id)) or 0
-        audit(db, "ticket_create", request, admin.id, f"{t.code} -> {n} recipients, {t.circle} ({t.priority})" + (f" · GP task {week}" if body.task else "") + (" · e-mail" if body.sendEmail else ""))
+        audit(db, "ticket_create", request, admin.id, f"{t.code} -> {n} recipients, {t.circle} ({t.priority})" + (f" · GP task {month or week}" if body.task else "") + (" · e-mail" if body.sendEmail else ""))
     first = made[0]
     return service.summary_json(first) | {"tickets": [service.summary_json(t) for t in made], "emailQueued": len(queued)}
 
@@ -483,8 +510,16 @@ def task_preview(
     _week_ok(store, week)
     _own_circle(user, circle)
     try:
-        rows = tasks.preview(store, am, week, circle, with_no_am=withNoAm)
+        wp = period.one_week(store, week)  # the sheet's Week column (None: the file's week as always)
+        rows = tasks.preview(store, am, week, circle, with_no_am=withNoAm, period=wp)
+        # GPs on a whole-month ticket are left out of a weekly ticket
+        taken = plan_changes.month_codes(db)
+        left_out = sum(1 for r in rows if r["gpCode"] in taken)
+        rows = [r for r in rows if r["gpCode"] not in taken]
         summary = tasks.breakdown(store, am, week, circle, rows, with_no_am=withNoAm)
+        if wp is not None:  # AMC Conversion counts its own 7-day week – not the same GPs, so nothing to compare
+            summary["page"] = None
+            summary["week"] |= {"start": wp.week.start.isoformat(), "end": wp.week.end.isoformat()}
     except tasks.TaskError as exc:
         raise HTTPException(exc.status, exc.message) from None
     logins: dict[str, list[str]] = {}
@@ -492,7 +527,62 @@ def task_preview(
         logins.setdefault(tasks.frt_norm(u.frt_code), []).append(u.name)
     for f in summary["frts"]:
         f["logins"] = logins.get(f["code"], [])
-    return {"rows": rows, "dataAsOf": store.data_as_of.isoformat(), "emails": tasks.am_emails(store, am), "summary": summary}
+    return {"rows": rows, "dataAsOf": store.data_as_of.isoformat(), "emails": tasks.am_emails(store, am), "summary": summary, "leftOut": left_out}
+
+
+@router.get("/task/months")
+def task_months(user: CurrentUser = Depends(require_admin), store: Store = Depends(get_store)) -> dict:
+    """Generate Ticket → Whole month: the months that can be chosen."""
+    return {"months": period.month_options(store)}
+
+
+@router.get("/task/month-preview")
+def task_month_preview(
+    am: Annotated[str, Query(min_length=1, max_length=160)],
+    month: Annotated[str, Query(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")],
+    circle: Annotated[str, Query(min_length=1, max_length=80)],
+    withNoAm: bool = False,
+    user: CurrentUser = Depends(require_admin),
+    store: Store = Depends(get_store),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Whole month: the weekly tickets an Area Manager would get (GPs per week, GPs that already have a ticket)."""
+    _own_circle(user, circle)
+    _month_ok(store, month)
+    try:
+        return period.month_preview(db, store, month, am, circle, withNoAm)
+    except tasks.TaskError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+
+
+class PlanChangesIn(BaseModel):
+    month: str = Field(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")
+    ids: list[str] = Field(min_length=1, max_length=5000)
+
+
+@router.get("/plan-changes")
+def plan_changes_list(user: CurrentUser = Depends(require_admin), store: Store = Depends(get_store), db: Session = Depends(get_db)) -> dict:
+    """Whole-month tickets (last month and later): what the latest master data says differently. Read only."""
+    this = period.previous(f"{dt.date.today():%Y-%m}")
+    out = []
+    for m in sorted({m for m in db.scalars(select(TicketMonth.month).distinct()) if m >= this}):
+        items = [i for i in plan_changes.diff(db, store, m) if user.circles is None or circle_key(i["circle"]) in user.circles]
+        if items:
+            out.append({"month": m, "label": period.label(m), "items": items})
+    return {"months": out, "dataAsOf": store.data_as_of.isoformat()}
+
+
+@router.post("/plan-changes")
+def plan_changes_apply(body: PlanChangesIn, request: Request, admin: CurrentUser = Depends(require_admin), store: Store = Depends(get_store), db: Session = Depends(get_db)) -> dict:
+    """Approve plan changes (ids of the list). A change that is no longer true is skipped."""
+    try:
+        out = plan_changes.apply(db, store, admin, body.month, body.ids, admin.circles)
+    except TicketError as exc:
+        raise _fail(exc) from None
+    except tasks.TaskError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    audit(db, "ticket_plan_changes", request, admin.id, f"{body.month}: {out['applied']} applied, {out['skipped']} no longer true")
+    return out
 
 
 @router.get("/notifications")
@@ -545,6 +635,7 @@ def _monitor_filters(
 
 
 ReportWeek = Annotated[str | None, Query(pattern=r"^W-\d{1,2}$")]
+ReportMonth = Annotated[str | None, Query(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")]
 ReportCircle = Annotated[str | None, Query(min_length=1, max_length=80)]
 
 
@@ -552,35 +643,57 @@ _report_page = require_page("tickets-report")
 
 
 @router.get("/report")
-def ticket_report(week: ReportWeek = None, circle: ReportCircle = None, user: CurrentUser = Depends(_report_page), db: Session = Depends(get_db)) -> dict:
+def ticket_report(week: ReportWeek = None, month: ReportMonth = None, circle: ReportCircle = None, user: CurrentUser = Depends(_report_page), db: Session = Depends(get_db)) -> dict:
     """Ticket Report (read only): tickets generated in a ticket week per role (AM / FE / FRT / SME / COH), the daily
     submissions per person and day of that week, and what was completed in it (app.tickets.report)."""
     from ..tickets import report
 
     # a non-admin sees only the circles of their areas (User Management; no areas = every circle)
     allowed = area_circles(db, user)
-    data = report.build(db, week, circle, allowed)
+    data = report.build(db, week, circle, allowed, month=month)
     if data.get("cards") is not None and data.get("week"):
-        data["cards"]["weekPlanTarget"] = _week_plan_target(data["week"]["code"], circle, allowed)
+        data["cards"]["weekPlanTarget"] = _month_plan_target(month, circle, allowed) if month else _week_plan_target(data["week"]["code"], circle, allowed, data["week"])
     return data
 
 
-def _week_plan_target(week_code: str, circle: str | None, allowed: frozenset[str] | None) -> int | None:
+def _month_plan_target(month: str, circle: str | None, allowed: frozenset[str] | None) -> int | None:
+    """GPs whose Planned Date falls in the month (the Month target of AMC Conversion)."""
+    from ..analytics.store import NoDataError
+
+    key = lambda v: " ".join(str(v or "").split()).lower()  # noqa: E731
+    try:
+        store = get_store()
+    except NoDataError:
+        return None
+    if store.amc_plan.empty:
+        return None
+    a, b = period.bounds(month)
+    of = store.gps["circle"].reindex(store.amc_plan.index).map(key)
+    return sum(1 for d, c in zip(store.amc_plan["planned_date"], of) if isinstance(d, dt.date) and a <= d <= b and (c == key(circle) if circle else allowed is None or c in allowed))
+
+
+def _week_plan_target(week_code: str, circle: str | None, allowed: frozenset[str] | None, w: dict | None = None) -> int | None:
     """The week's GP target of the AMC plan – GPs whose Planned Date falls in the week (the Week target of AMC
     Conversion → Summary / Weekly Plan vs Execution), for the chosen circle or the circles the user may see.
     None when the master data has no GP-wise plan or not this week."""
     from ..analytics.amc_plan import amc_plan_summary, targets_stamp
     from ..analytics.store import NoDataError
 
+    key = lambda v: " ".join(str(v or "").split()).lower()  # noqa: E731
     try:
         store = get_store()
+        ew = period.excel_weeks(store)
+        if ew is not None and any(x.code == week_code for x in ew.values()):
+            # the tickets' week = the Week column of the sheet
+            of = {str(c): key(v) for c, v in store.gps["circle"].reindex(store.amc_plan.index).items()}
+            latest = max((x for x in ew.values() if x.code == week_code), key=lambda x: x.start)
+            return sum(1 for c, x in ew.items() if x == latest and (of.get(c) == key(circle) if circle else allowed is None or of.get(c) in allowed))
         store.week(week_code)
         s = store.memo(("amc-plan", week_code, None, targets_stamp()), lambda: amc_plan_summary(store, week_code, None))
     except (NoDataError, KeyError, ValueError):
         return None
     if not s.get("hasPlan"):
         return None
-    key = lambda v: " ".join(str(v or "").split()).lower()  # noqa: E731
     rows = s["rows"]
     if circle:
         rows = [r for r in rows if key(r["name"]) == key(circle)]
@@ -592,12 +705,12 @@ def _week_plan_target(week_code: str, circle: str | None, allowed: frozenset[str
 
 
 @router.get("/report.xlsx")
-def ticket_report_xlsx(week: ReportWeek = None, circle: ReportCircle = None, user: CurrentUser = Depends(_report_page), db: Session = Depends(get_db)) -> Response:
+def ticket_report_xlsx(week: ReportWeek = None, month: ReportMonth = None, circle: ReportCircle = None, user: CurrentUser = Depends(_report_page), db: Session = Depends(get_db)) -> Response:
     from ..tickets import report
 
     # the Excel: the days from the ticket's generation to today (work after the week counts), every GP once, who acts
-    data = report.build(db, week, circle, area_circles(db, user), extend=True, with_ids=True)
-    code = (data.get("week") or {}).get("code", "no-week")
+    data = report.build(db, week, circle, area_circles(db, user), extend=True, with_ids=True, month=month)
+    code = (data.get("week") or {}).get("code", "no-week").replace(" ", "-")
     import re
 
     safe = re.sub(r"[^A-Za-z0-9_-]+", "_", circle).strip("_") if circle else ""

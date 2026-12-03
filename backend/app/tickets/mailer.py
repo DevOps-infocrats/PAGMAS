@@ -27,6 +27,31 @@ def _see_gps():
     return L.Section("Target GPs", lines=["The GP list is not included in this e-mail. To see which GPs are your target GPs, sign in with VIEW DASHBOARD below and open the ticket on the dashboard."])
 
 
+def own_id(db, t: Ticket, r: TicketRecipient | None, gp_id: int | None = None) -> str | None:
+    """The ID of this recipient's own FE / FRT / SME / COH ticket for the e-mail (an FRT team with several GPs: the
+    first one "(+n more)", or the one of `gp_id`). None = the AM ticket's ID (the AM, CBH, others, or no such ticket)."""
+    from ..models import TicketUnit
+    from .task import frt_norm
+
+    if r is None or r.role not in ("FE", "FRT", "SME", "COH"):
+        return None
+    q = select(TicketUnit).where(TicketUnit.ticket_id == t.id, TicketUnit.level == r.role)
+    if r.role != "FRT":
+        return db.scalar(select(TicketUnit.code).where(TicketUnit.ticket_id == t.id, TicketUnit.level == r.role, TicketUnit.recipient_id == r.id).limit(1))
+    code = frt_norm(r.frt_code)
+    mine = [u for u in db.scalars(q.order_by(TicketUnit.code)) if code and u.frt_code == code and (gp_id is None or u.task_gp_id == gp_id)]
+    if not mine:
+        return None
+    return mine[0].code + (f" (+{len(mine) - 1} more)" if len(mine) > 1 else "")
+
+
+def _recipient(db, t: Ticket, addr: str, roles: tuple[str, ...]) -> TicketRecipient | None:
+    """The recipient behind an address, in the order of `roles`."""
+    a = (addr or "").strip().lower()
+    rows = [r for r in db.scalars(select(TicketRecipient).where(TicketRecipient.ticket_id == t.id, TicketRecipient.role.in_(roles)).order_by(TicketRecipient.id)) if a and a in ((r.email or "").lower(), (r.fe_mail or "").lower())]
+    return min(rows, key=lambda r: roles.index(r.role), default=None)
+
+
 def _ticket_email(db, t: Ticket, r: TicketRecipient, task, tj, scope, shared: tuple[str, str] | None):
     """The content of a ticket e-mail for this recipient (role-specific: an FE sees only their GPs – `tj` is already
     scoped – the Area Manager / CBH / SME the whole task with the FE-wise split)."""
@@ -35,6 +60,7 @@ def _ticket_email(db, t: Ticket, r: TicketRecipient, task, tj, scope, shared: tu
 
     role = ROLE_LABEL.get(r.role, r.role)
     works = bool(r.can_work)
+    own = own_id(db, t, r)
     if shared:
         title, badge, tone = "Ticket status shared with you", "For Information", "info"
         intro = [f"Area Manager {shared[0]} has shared the latest status of this ticket with you ({role})."]
@@ -45,7 +71,7 @@ def _ticket_email(db, t: Ticket, r: TicketRecipient, task, tj, scope, shared: tu
         title, badge, tone = "Ticket shared with you", "For Information", "info"
         intro = [f"A ticket has been {'shared with' if r.user_id else 'sent to'} you on PAGMAS ({role})."]
     summary = [
-        ("Ticket ID", t.code or "—"), ("Subject", t.subject), ("Priority", PRIORITY_LABEL.get(t.priority, t.priority)), ("Status", STATUS_LABEL.get(t.status, t.status)),
+        ("Ticket ID", own or t.code or "—"), *([("AM ticket", t.code)] if own else []), ("Subject", t.subject), ("Priority", PRIORITY_LABEL.get(t.priority, t.priority)), ("Status", STATUS_LABEL.get(t.status, t.status)),
         ("Circle", t.circle or "—"), ("Assigned by", t.created_by_name), ("Your role", role),
     ]
     kpis: list[L.Kpi] = []
@@ -86,9 +112,9 @@ def _ticket_email(db, t: Ticket, r: TicketRecipient, task, tj, scope, shared: tu
         notes.append("The latest GP-wise sheet (status, remarks and proof documents of every GP) is attached.")
     elif tj is not None and r.attach_workbook:
         notes.append("Your GP-wise assignment workbook is attached.")
-    notes.append(f"Open ticket {t.code} in Ticket Management → User Tickets after signing in." if r.user_id else "This address has no dashboard account – this e-mail is for information only.")
+    notes.append(f"Open ticket {own or t.code} in Ticket Management → User Tickets after signing in." if r.user_id else "This address has no dashboard account – this e-mail is for information only.")
     return L.Email(
-        title=title, badge=badge, badge_tone=tone, greeting=r.name, intro=intro, reference=t.code, date=f"{(t.created_at or now_utc()):%d %b %Y}", kpis=kpis, summary=summary,
+        title=title, badge=badge, badge_tone=tone, greeting=r.name, intro=intro, reference=own or t.code, date=f"{(t.created_at or now_utc()):%d %b %Y}", kpis=kpis, summary=summary,
         highlight=(f"Remark from {shared[0]}", shared[1]) if shared else None, sections=sections, action=action, notes=notes,
     )
 
@@ -106,7 +132,7 @@ def _message(db, t: Ticket, r: TicketRecipient, shared: tuple[str, str] | None =
     task = db.get(TicketTask, t.id)
     scope = tasks.FeScope(r.name, r.fe_mail) if r.role == "FE" else tasks.FrtScope(tasks.frt_norm(r.frt_code) or "\0", r.name) if r.role == "FRT" else None
     tj = tasks.task_json(db, t, scope) if task is not None else None  # the same figures the dashboard shows this person
-    subject = f"[{t.code}] {'Shared by ' + shared[0] + ': ' if shared else ''}{t.subject}"[:250]
+    subject = f"[{own_id(db, t, r) or t.code}] {'Shared by ' + shared[0] + ': ' if shared else ''}{t.subject}"[:250]
     msg = L.message(r.email, subject, _ticket_email(db, t, r, task, tj, scope, shared))
     if task is not None and shared is not None:  # the latest GP sheet of the whole task (progress, remarks, proof names)
         msg.add_attachment(tasks.workbook(db, t, task, original=False), maintype=XLSX[0], subtype=XLSX[1], filename=tasks.file_name(task, False))
@@ -272,7 +298,7 @@ def review_mail(recipient_ids: list[int], gp_ids: list[int], action: str, by: st
             proofs[f.task_gp_id] = proofs.get(f.task_gp_id, 0) + 1
         step = review.STEPS[action].label
         what = "approved these GPs for your review (SME)" if action == "AM_APPROVE" else "forwarded these GPs to you for the letter submission / AMC conversion (COH)"
-        intro = f"{by} {what} – ticket {t.code} ({t.subject})" + (f", Area Manager {task.am_name}, Week {task.week_code[2:]}" if task else "") + "."
+        intro = f"{by} {what} – ticket \0 ({t.subject})" + (f", Area Manager {task.am_name}, Week {task.week_code[2:]}" if task else "") + "."
 
         def fail(r: TicketRecipient, reason: str) -> None:
             nonlocal failed
@@ -301,18 +327,19 @@ def review_mail(recipient_ids: list[int], gp_ids: list[int], action: str, by: st
                 lbl = tasks.category_label(g.gp_category) or "—"
                 cats[lbl] = cats.get(lbl, 0) + 1
             for r in rows:
+                own = own_id(db, t, r)
                 email = L.Email(
-                    title=step, badge="Action Required" if nxt else "For Information", badge_tone="warning" if nxt else "info", greeting=r.name, intro=[intro], reference=t.code, date=f"{now():%d %b %Y}",
+                    title=step, badge="Action Required" if nxt else "For Information", badge_tone="warning" if nxt else "info", greeting=r.name, intro=[intro.replace("\0", own or t.code, 1)], reference=own or t.code, date=f"{now():%d %b %Y}",
                     kpis=[L.Kpi("GPs", f"{len(gps)}", "info"), L.Kpi("Proof documents", f"{sum(proofs.values())}", "neutral")],
-                    summary=[("Ticket", f"{t.code} – {t.subject}"), ("Circle", t.circle or "—")] + ([("Area Manager", task.am_name), ("Week", f"Week {task.week_code[2:]}")] if task else [])
+                    summary=[("Ticket", f"{own or t.code} – {t.subject}"), *([("AM ticket", t.code)] if own else []), ("Circle", t.circle or "—")] + ([("Area Manager", task.am_name), ("Week", f"Week {task.week_code[2:]}")] if task else [])
                     + [("Reviewed by", by), ("Your role", ROLE_LABEL.get(r.role, r.role))] + [(f"Status: {k}", str(v)) for k, v in cats.items()],
                     highlight=(f"Remark – {step}", remark) if remark else None,
                     sections=[_see_gps()],
                     action=L.Action(todo[nxt], who=f"{nxt} {r.name}", stage=step) if nxt in todo else None,
-                    notes=[f"Open ticket {t.code} in Ticket Management after signing in." if r.user_id else "This address has no dashboard account – this e-mail is for information only."],
+                    notes=[f"Open ticket {own or t.code} in Ticket Management after signing in." if r.user_id else "This address has no dashboard account – this e-mail is for information only."],
                 )
                 try:
-                    session.send(L.message(r.email, f"[{t.code}] {step}: {len(gps)} GP{'s' if len(gps) != 1 else ''}"[:250], email))
+                    session.send(L.message(r.email, f"[{own or t.code}] {step}: {len(gps)} GP{'s' if len(gps) != 1 else ''}"[:250], email))
                 except smtp.MailError as exc:
                     fail(r, str(exc))
                 except Exception as exc:  # noqa: BLE001 - one bad message must not stop the others
@@ -351,7 +378,7 @@ def review_notice_mail(
         if action == "AM_RETURN":
             revisit = bool(gps) and all(g.gp_category == "C" for g in gps)
             title = "GPs sent back to recheck" if revisit else "GPs returned for correction"
-            intro = f"Area Manager {by} {'sent back' if revisit else 'returned'} {gp_word} of ticket {t.code} ({t.subject}) to you" + (" to recheck with the FRT team (Revisit Required)." if revisit else " for correction.")
+            intro = f"Area Manager {by} {'sent back' if revisit else 'returned'} {gp_word} of ticket \0 ({t.subject}) to you" + (" to recheck with the FRT team (Revisit Required)." if revisit else " for correction.")
             badge, tone = "Action Required", "warning"
             todo = L.Action(
                 "Correct / recheck the returned GPs and submit them again in the daily progress (status, remarks and proof).",
@@ -362,29 +389,30 @@ def review_notice_mail(
         else:
             amc = action == "COH_AMC"
             title = "AMC conversion recorded" if amc else "Letter submission recorded"
-            intro = f"COH {by} recorded the {'AMC conversion' if amc else 'letter submission'} of {gp_word} of ticket {t.code} ({t.subject})" + (f" on {on:%d %b %Y}." if on else ".")
+            intro = f"COH {by} recorded the {'AMC conversion' if amc else 'letter submission'} of {gp_word} of ticket \0 ({t.subject})" + (f" on {on:%d %b %Y}." if on else ".")
             badge, tone = "For Information", "good"
             todo = None
             said = None
-        summary = [("Ticket", f"{t.code} – {t.subject}"), ("Circle", t.circle or "—")] + ([("Area Manager", task.am_name), ("Week", f"Week {task.week_code[2:]}")] if task else [])
+        summary = [("Circle", t.circle or "—")] + ([("Area Manager", task.am_name), ("Week", f"Week {task.week_code[2:]}")] if task else [])
         summary += [("Step", step), ("Done by", by), ("GPs", str(n))] + ([("Date", f"{on:%d %b %Y}")] if on else [])
         if action != "AM_RETURN":
             done = sum(1 for g in gps if tasks.cumulative(g) >= 1)
             summary.append(("Achieved (these GPs)", f"{done} of {n}"))
 
-        def email_for(name: str) -> L.Email:
+        def email_for(name: str, own: str | None) -> L.Email:
+            tid = own or t.code
             return L.Email(
-                title=title, badge=badge, badge_tone=tone, greeting=name, intro=[intro], reference=t.code, date=f"{now():%d %b %Y}", kpis=[L.Kpi("GPs", f"{n}", "info")],
-                summary=summary, highlight=said, sections=[_see_gps()], action=todo, notes=[f"Open ticket {t.code} in Ticket Management after signing in."],
+                title=title, badge=badge, badge_tone=tone, greeting=name, intro=[intro.replace("\0", tid, 1)], reference=tid, date=f"{now():%d %b %Y}", kpis=[L.Kpi("GPs", f"{n}", "info")],
+                summary=[("Ticket", f"{tid} – {t.subject}"), *([("AM ticket", t.code)] if own else []), *summary], highlight=said, sections=[_see_gps()], action=todo, notes=[f"Open ticket {tid} in Ticket Management after signing in."],
             )
 
-        subject = f"[{t.code}] {title}: {gp_word}"[:250]
+        owners = {addr: own_id(db, t, _recipient(db, t, addr, ("FE",))) if action == "AM_RETURN" else None for addr, _n in to}
         sent = 0
         try:
             with smtp.SmtpSession() as session:
                 for addr, name in to:
                     try:
-                        session.send(L.message(addr, subject, email_for(name)))
+                        session.send(L.message(addr, f"[{owners[addr] or t.code}] {title}: {gp_word}"[:250], email_for(name, owners[addr])))
                         sent += 1
                     except smtp.MailError as exc:
                         log.warning("Review e-mail (%s) not sent: %s", action, exc)
@@ -425,7 +453,7 @@ def nd_mail(case_id: int, event_id: int, to: list[tuple[str, str]], recipient_id
         waiting = nd._pending_with(c)
         stage = nd.STAGE_LABEL.get(ev.stage, ev.stage) if ev.stage else None
         summary = [
-            ("Case", c.ref), ("Ticket", f"{t.code} – {t.subject}"), ("GP", f"{g.gp_code} – {g.gp_name}"), ("Block / District", f"{g.block or '—'} / {g.district or '—'}"),
+            ("GP", f"{g.gp_code} – {g.gp_name}"), ("Block / District", f"{g.block or '—'} / {g.district or '—'}"),
             ("Field Engineer", c.fe_name or "—"), ("Action", f"{action} ({nd.ROLE_LABEL.get(ev.role, ev.role)} {ev.actor_name})"),
             *([("Stage", stage)] if stage else []), ("Case status", status),
             *([("Revisit", nd.REVISIT_LABEL[c.revisit_status])] if c.revisit_status else []),
@@ -435,11 +463,12 @@ def nd_mail(case_id: int, event_id: int, to: list[tuple[str, str]], recipient_id
         tone = {"APPROVED": "good", "REJECTED": "critical", "WITHDRAWN": "neutral"}.get(c.status, "warning")
         open_case = c.status in nd.OPEN or c.status == "REJECTED"
 
-        def email_for(name: str) -> L.Email:
+        def email_for(name: str, own: str | None) -> L.Email:
+            ids = [("Case", c.ref), ("Ticket", f"{own or t.code} – {t.subject}"), *([("AM ticket", t.code)] if own else [])]
             return L.Email(
                 title=f"Non-Doable case {c.ref}", badge="Action Required" if open_case else "For Information", badge_tone="warning" if open_case else tone,
                 greeting=name, intro=[f"Non-Doable case {c.ref} (GP {g.gp_code}): {action}."], reference=c.ref, date=f"{(ev.at or now()):%d %b %Y}",
-                summary=summary, highlight=(" · ".join(k for k, _ in said), "\n".join(v for _, v in said)) if said else None,
+                summary=ids + summary, highlight=(" · ".join(k for k, _ in said), "\n".join(v for _, v in said)) if said else None,
                 notes=["The verification, evidence and complete history are in the case: sign in and open Ticket Management → Non-Doable Cases."],
             )
 
@@ -449,7 +478,8 @@ def nd_mail(case_id: int, event_id: int, to: list[tuple[str, str]], recipient_id
             with smtp.SmtpSession() as session:
                 for addr, name in to:
                     try:
-                        session.send(L.message(addr, subject, email_for(name)))
+                        own = own_id(db, t, _recipient(db, t, addr, ("AM", "SME", "COH", "FE", "FRT")), g.id)
+                        session.send(L.message(addr, subject, email_for(name, own)))
                         sent += 1
                         mark(addr, None)
                     except smtp.MailError as exc:

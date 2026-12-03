@@ -325,6 +325,13 @@ export function TicketTable({
   );
 }
 
+/** The ID of the signed-in user's own ticket for one GP: an FRT team's ticket of that GP, else their FE / SME / COH
+ * ticket; AM, admin and everyone else: the AM ticket's ID. */
+export function ownGpTicket(t: TicketDetail, gpId: number): string {
+  if (!t.myUnit) return t.code;
+  return (t.myUnit.level === "FRT" ? t.gpUnits?.[gpId]?.code : undefined) ?? t.myUnit.code;
+}
+
 /** An FE's / FRT's own ticket ID under the AM ticket (ticket hierarchy) with the AM ticket's ID below it; AM, admin
  * and everyone else: the AM ticket's ID, as before. */
 export function OwnTicketId({ t, className }: { t: { code: string; myUnit?: TicketSummary["myUnit"] }; className?: string }) {

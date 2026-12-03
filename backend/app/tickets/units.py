@@ -7,6 +7,10 @@ history unchanged. Under it:
   FRT ticket  TKT-000123-FE-01-FRT-001    one per GP row with an FRT team (ticket_task_gps.frt_code), under the FE
               TKT-000123-FRT-001          ticket of the GP's FE – or directly under the AM ticket (GP without an FE ticket)
 
+  SME ticket  TKT-000123-SME-01            one per SME on the ticket, COH ticket TKT-000123-COH-01 one per COH – only
+                                          for tickets generated from settings.ticket_sme_coh_from on (older tickets
+                                          keep exactly what they have). Person = fe_name / fe_email of the row.
+
 IDs are built on the backend from the parent's ID and a running number per parent, under a lock on the AM ticket
 row; the unique constraints (code, ticket + level + key, task_gp_id) make a duplicate impossible. An ID never
 changes – a GP reassigned to another FE keeps its FRT ID, only the parent link moves (history: MOVED).
@@ -20,6 +24,8 @@ Every unit has its own status and history; NO status is ever copied up or down:
   FE ticket   In Progress once the FE works on the ticket (their own Daily Achievement / verification / review
               step). Closed only by the ticket's Area Manager (close_fe) – once the AM has reviewed the FE's GPs, or
               with a written reason. Closing it never closes the AM ticket or the FRT tickets.
+  SME / COH   Open until they act; In Progress once they reviewed a GP; Closed when every GP of the ticket has passed
+              them, or the AM ticket is closed and nothing waits for them. Reopened when a GP comes (back) to them.
   AM ticket   unchanged (Admin closes it, app.tickets.service.close); closing it changes no FE / FRT ticket.
 
 Units are kept in step by a Session hook: every commit that touched a ticket (a GP, a progress line, a review step,
@@ -42,6 +48,7 @@ from ..models import (
     Ticket,
     TicketEvent,
     TicketGpReview,
+    TicketPlanChange,
     TicketProgress,
     TicketProgressLine,
     TicketRecipient,
@@ -53,7 +60,9 @@ from ..models import (
 
 log = logging.getLogger(__name__)
 
-LEVELS = ("AM", "FE", "FRT")
+LEVELS = ("AM", "FE", "FRT", "SME", "COH")
+REVIEWERS = ("SME", "COH")
+WAITS = {"SME": ("AM_APPROVED", "COH_RETURNED"), "COH": ("SME_FORWARDED", "LETTER_SUBMITTED")}  # GP stages waiting for them
 STATUSES = ("OPEN", "IN_PROGRESS", "PENDING_REVIEW", "CLOSED")
 STATUS_LABEL = {"OPEN": "Open", "IN_PROGRESS": "In Progress", "PENDING_REVIEW": "Pending FE Verification", "CLOSED": "Closed"}
 MIN_FORCE_REMARK = 10
@@ -160,7 +169,8 @@ def sync(db: Session, ticket_id: int) -> None:
     db.execute(select(Ticket.id).where(Ticket.id == ticket_id).with_for_update())
     units = list(db.scalars(select(TicketUnit).where(TicketUnit.ticket_id == ticket_id)))
     by_key = {(u.level, u.unit_key): u for u in units}
-    codes = {u.code for u in units}
+    # FRT ticket IDs of GPs taken off by a plan change are never used again
+    codes = {u.code for u in units} | set(db.scalars(select(TicketPlanChange.unit_code).where(TicketPlanChange.from_ticket_id == ticket_id, TicketPlanChange.unit_code.is_not(None))))
 
     def next_id(level: str, parent_id: int | None, prefix: str) -> tuple[int, str]:
         """The next running number under this parent whose ID is still free (a GP moved to another FE keeps its ID,
@@ -230,6 +240,66 @@ def sync(db: Session, ticket_id: int) -> None:
         r = by_id.get(u.recipient_id) if u.recipient_id else None
         if r is not None and r.user_id is not None and r.user_id in acted:
             _set_status(db, u, "IN_PROGRESS", "STARTED", f"{r.name} started working on the ticket", actor=(r.user_id, r.name))
+
+    # SME / COH tickets: every SME / COH the AM ticket went to (tickets generated since the feature)
+    if not has_reviewer_tickets(t):
+        return
+    recs = list(db.scalars(select(TicketRecipient).where(TicketRecipient.ticket_id == ticket_id, TicketRecipient.role.in_(REVIEWERS)).order_by(TicketRecipient.id)))
+    mine = reviewer_gps(db, ticket_id, recs, gps)
+    for r in recs:
+        key = f"{r.role.lower()}:{(r.email or '').strip().lower() or r.id}"[:420]
+        u = by_key.get((r.role, key))
+        if u is None:
+            seq = max((x.seq for x in units if x.level == r.role), default=0) + 1
+            u = add(TicketUnit(ticket_id=ticket_id, level=r.role, parent_id=None, seq=seq, code=f"{t.code}-{r.role}-{seq:02d}", unit_key=key, recipient_id=r.id,
+                               fe_name=r.name, fe_email=r.email, status="OPEN", created_at=now(), updated_at=now()), f"{r.role} ticket of {r.name} under {t.code}")
+        status, action, note = reviewer_status(r.role, u.status, r.user_id is not None and r.user_id in acted, mine[r.id], gps, t.status == "CLOSED")
+        if status != u.status:
+            _set_status(db, u, status, action, note)
+
+
+def reviewer_gps(db: Session, ticket_id: int, recs: list[TicketRecipient], gps: list[TicketTaskGp]) -> dict[int, list[TicketTaskGp]]:
+    """SME / COH recipient id -> the GPs handed to them now (the rule of task.reviewer_view, per recipient)."""
+    from ..models import TicketGpForward
+    from .task import HANDED_BY, STAGES_FROM
+
+    out: dict[int, list[TicketTaskGp]] = {r.id: [] for r in recs}
+    for role in {r.role for r in recs}:
+        latest = dict(db.execute(select(TicketGpReview.task_gp_id, func.max(TicketGpReview.id)).where(TicketGpReview.ticket_id == ticket_id, TicketGpReview.action == HANDED_BY[role]).group_by(TicketGpReview.task_gp_id)).all())
+        to: dict[int, set[int]] = {}
+        for rid, rec in db.execute(select(TicketGpForward.review_id, TicketGpForward.recipient_id).where(TicketGpForward.ticket_id == ticket_id, TicketGpForward.role == role)):
+            to.setdefault(rid, set()).add(rec)
+        for g in gps:
+            if g.id in latest and g.review in STAGES_FROM[role]:
+                sent = to.get(latest[g.id])
+                for r in recs:
+                    if r.role == role and (sent is None or r.id in sent):
+                        out[r.id].append(g)
+    return out
+
+
+def reviewer_status(role: str, current: str, acted: bool, mine: list[TicketTaskGp], gps: list[TicketTaskGp], am_closed: bool) -> tuple[str, str, str | None]:
+    """(status, history action, note) of an SME / COH ticket – see the module docstring."""
+    waiting = [g for g in mine if g.review in WAITS[role]]
+    ids = {g.id for g in mine if g.review != f"{role}_RETURNED"}  # sent back by them: it can come again
+    passed = bool(mine) and all(g.id in ids or g.review == "ND_APPROVED" or g.base_achieved >= g.target for g in gps)
+    if not waiting and (am_closed or passed):
+        return "CLOSED", "CLOSED", "Every GP has passed" if passed else "AM ticket closed – nothing waits here"
+    if acted:
+        return "IN_PROGRESS", ("REOPENED" if current == "CLOSED" else "STARTED"), "GPs to review" if waiting else None
+    return "OPEN", ("REOPENED" if current == "CLOSED" else "CREATED"), None
+
+
+def has_reviewer_tickets(t: Ticket) -> bool:
+    from ..config import get_settings
+
+    return _local_day(t.created_at) >= get_settings().ticket_sme_coh_from
+
+
+def _local_day(v: dt.datetime) -> dt.date:
+    from .monitor import _local_date
+
+    return _local_date(v)
 
 
 def backfill(db: Session) -> int:
@@ -313,7 +383,8 @@ def _visible_units(db: Session, t: Ticket, user: Any, units: list[TicketUnit]) -
         mine = {u.id for u in units if u.level == "FE" and u.unit_key == fe_unit_key(scope.name, scope.mail)}
         return [u for u in units if u.id in mine or (u.level == "FRT" and (u.parent_id in mine or scope.owns(gps.get(u.task_gp_id))))]
     if isinstance(scope, (FrtScope, ReviewerView)):
-        return [u for u in units if u.level == "FRT" and scope.owns(gps.get(u.task_gp_id))]
+        own = set(db.scalars(select(TicketRecipient.id).where(TicketRecipient.ticket_id == t.id, TicketRecipient.user_id == user.id, TicketRecipient.role.in_(REVIEWERS)))) if isinstance(scope, ReviewerView) else set()
+        return [u for u in units if (u.level == "FRT" and scope.owns(gps.get(u.task_gp_id))) or (u.level in REVIEWERS and u.recipient_id in own)]
     return []
 
 
@@ -376,7 +447,8 @@ def unit_json(u: TicketUnit, t: Ticket, task: TicketTask | None, parent: TicketU
     return {
         "id": u.id, "level": u.level, "code": u.code, "ticketId": t.id, "amCode": t.code, "parentCode": parent.code if parent is not None else t.code,
         "parentId": u.parent_id, "status": u.status, "statusLabel": STATUS_LABEL.get(u.status, u.status),
-        "am": task.am_name if task else t.assignee_name, "fe": u.fe_name, "frt": u.frt_code,
+        "am": task.am_name if task else t.assignee_name, "fe": None if u.level in REVIEWERS else u.fe_name, "frt": u.frt_code,
+        "person": u.fe_name if u.level in REVIEWERS else None,
         "gpId": g.id if g is not None else None, "gpCode": g.gp_code if g is not None else None, "gpName": g.gp_name if g is not None else None,
         "block": g.block if g is not None else None, "circle": (g.circle if g is not None else None) or t.circle, "week": task.week_code if task else None,
         "createdAt": iso(u.created_at), "updatedAt": iso(u.updated_at), "startedAt": iso(u.started_at), "closedAt": iso(u.closed_at),
@@ -389,7 +461,7 @@ def am_json(t: Ticket, task: TicketTask | None) -> dict[str, Any]:
 
     return {
         "id": t.id, "level": "AM", "code": t.code, "ticketId": t.id, "amCode": t.code, "parentCode": None, "parentId": None,
-        "status": t.status, "statusLabel": TICKET_LABEL.get(t.status, t.status), "am": task.am_name if task else t.assignee_name, "fe": None, "frt": None,
+        "status": t.status, "statusLabel": TICKET_LABEL.get(t.status, t.status), "am": task.am_name if task else t.assignee_name, "fe": None, "frt": None, "person": None,
         "gpId": None, "gpCode": None, "gpName": None, "block": None, "circle": t.circle, "week": task.week_code if task else None,
         "createdAt": iso(t.created_at), "updatedAt": iso(t.updated_at), "startedAt": iso(t.started_at), "closedAt": iso(t.closed_at),
         "closedBy": t.closed_by_name, "closeRemark": None,
@@ -418,11 +490,13 @@ def tree(db: Session, t: Ticket, user: Any) -> dict[str, Any]:
     direct = [unit_json(c, t, task, by_id.get(c.parent_id) if c.parent_id else None, gps.get(c.task_gp_id))
               for c in seen if c.level == "FRT" and (c.parent_id is None or c.parent_id not in {f.id for f in seen if f.level == "FE"})]
     top = am_json(t, task) | {"hasTask": task is not None}
-    add_targets(db, [top, *out_fe, *direct])
+    reviewers = [unit_json(u, t, task, None, None) for u in seen if u.level in REVIEWERS]
+    add_targets(db, [top, *out_fe, *direct, *reviewers])
     return {
         "ticket": top,
         "fe": out_fe,
         "frtDirect": direct,
+        "reviewers": reviewers,
         "canCloseFe": task is not None and is_area_manager(db, t, user),
     }
 
@@ -472,7 +546,7 @@ def my_units(db: Session, user_id: int, ticket_ids) -> dict[int, dict[str, Any]]
     ids = list(ticket_ids)
     if not ids:
         return {}
-    recs = list(db.scalars(select(TicketRecipient).where(TicketRecipient.ticket_id.in_(ids), TicketRecipient.user_id == user_id, TicketRecipient.role.in_(("FE", "FRT")))))
+    recs = list(db.scalars(select(TicketRecipient).where(TicketRecipient.ticket_id.in_(ids), TicketRecipient.user_id == user_id, TicketRecipient.role.in_(("FE", "FRT", *REVIEWERS)))))
     if not recs:
         return {}
     out: dict[int, dict[str, Any]] = {}
@@ -493,10 +567,16 @@ def my_units(db: Session, user_id: int, ticket_ids) -> dict[int, dict[str, Any]]
         for tid, us in mine.items():
             first = next((u for u in us if u.status != "CLOSED"), us[0])
             out[tid] = _brief(first) | {"count": len(us), "open": sum(1 for u in us if u.status != "CLOSED"), "codes": [u.code for u in us], "gpIds": [u.task_gp_id for u in us]}
+    rev = {r.id: r for r in recs if r.role in REVIEWERS and r.ticket_id not in out}
+    if rev:
+        for u in db.scalars(select(TicketUnit).where(TicketUnit.level.in_(REVIEWERS), TicketUnit.recipient_id.in_(list(rev))).order_by(TicketUnit.level.desc())):
+            out.setdefault(u.ticket_id, _brief(u) | {"count": 1, "open": int(u.status != "CLOSED"), "codes": [u.code]})
     if out:  # target GPs: an FE ticket = the FE's GPs; FRT tickets = their GPs (one each)
         _am_t, fe_t, _fe_of, gps_of = _targets(db, list(out))
         gp_t = {g.id: g.target for gs in gps_of.values() for g in gs}
         for x in out.values():
+            if x["level"] in REVIEWERS:
+                continue  # no target of their own – the GPs handed to them
             x["targetGps"] = fe_t.get(x["id"]) if x["level"] == "FE" else sum(gp_t.get(i, 0) for i in x.pop("gpIds", []))
     return out
 
@@ -554,8 +634,63 @@ def add_targets(db: Session, rows: list[dict[str, Any]]) -> list[dict[str, Any]]
     am_t, fe_t, _fe_of, gps_of = _targets(db, {x["ticketId"] for x in flat})
     gp_t = {g.id: g.target for gs in gps_of.values() for g in gs}
     for x in flat:
-        x["targetGps"] = am_t.get(x["ticketId"]) if x["level"] == "AM" else fe_t.get(x["id"]) if x["level"] == "FE" else gp_t.get(x.get("gpId"))
+        x["targetGps"] = am_t.get(x["ticketId"]) if x["level"] == "AM" else fe_t.get(x["id"]) if x["level"] == "FE" else gp_t.get(x.get("gpId")) if x["level"] == "FRT" else None
     return rows
+
+
+class PersonTickets:
+    """The ID of the FE / FRT / SME / COH ticket of one person on one GP – shown next to that person instead of the AM
+    ticket's ID. None = the AM ticket itself (the AM, the Corporate Team, or no such ticket). Read only."""
+
+    def __init__(self, db: Session, ticket_ids):
+        ids = {i for i in ticket_ids if i}
+        self._of: dict[tuple[int, str], list[TicketUnit]] = {}
+        self._frt: dict[int, str] = {}
+        self._frt_names: set[tuple[int, str, str]] = set()
+        if not ids:
+            return
+        from .task import frt_norm
+
+        for u in db.scalars(select(TicketUnit).where(TicketUnit.ticket_id.in_(ids)).order_by(TicketUnit.id)):
+            self._of.setdefault((u.ticket_id, u.level), []).append(u)
+            if u.level == "FRT" and u.task_gp_id:
+                self._frt[u.task_gp_id] = u.code
+        for r in db.scalars(select(TicketRecipient).where(TicketRecipient.ticket_id.in_(ids), TicketRecipient.role == "FRT")):
+            if c := frt_norm(r.frt_code):
+                self._frt_names.add((r.ticket_id, c, self._key(r.name)))
+
+    @staticmethod
+    def _key(name: str | None) -> str:
+        return " ".join((name or "").split()).lower()
+
+    def code(self, g: TicketTaskGp | None, role: str | None, name: str | None = None) -> str | None:
+        """`name`: the person who did it (else the GP's own FE / every SME or COH of the ticket)."""
+        if g is None:
+            return None
+        if role == "FRT":
+            return self._frt.get(g.id)
+        if role not in ("FE", *REVIEWERS):
+            return None
+        us = self._of.get((g.ticket_id, role), [])
+        same = [u for u in us if name and self._key(u.fe_name) == self._key(name)]
+        if len(same) == 1:
+            return same[0].code
+        if role == "FE":
+            from .task import FeScope
+
+            return next((u.code for u in same or us if FeScope(u.fe_name or "", u.fe_email).owns(g)), None)
+        return ", ".join(u.code for u in same or us) or None
+
+    def of_submitter(self, g: TicketTaskGp, name: str | None, am: str | None) -> str | None:
+        """The ticket of the person who submitted a daily line of this GP (only the name is stored on the line)."""
+        from .task import frt_norm
+
+        k = self._key(name)
+        if not k or k == self._key(am):
+            return None
+        if (g.ticket_id, frt_norm(g.frt_code) or "", k) in self._frt_names:
+            return self._frt.get(g.id)
+        return next((u.code for u in self._of.get((g.ticket_id, "FE"), []) if self._key(u.fe_name) == k), None)
 
 
 def gp_tickets(db: Session, gp_ids) -> dict[int, dict[str, Any]]:
@@ -614,7 +749,7 @@ def in_progress(db: Session, ticket_ids) -> list[dict[str, Any]]:
 def level_counts(db: Session, ticket_ids) -> dict[str, dict[str, int]]:
     """Admin Tickets KPIs: the FE and FRT tickets under these AM tickets, per status (each ticket once). Read only."""
     ids = list(ticket_ids)
-    out = {lv: {s: 0 for s in STATUSES} | {"total": 0} for lv in ("FE", "FRT")}
+    out = {lv: {s: 0 for s in STATUSES} | {"total": 0} for lv in LEVELS if lv != "AM"}
     if not ids:
         return out
     for level, status, n in db.execute(
@@ -648,6 +783,10 @@ def listing(db: Session, circles: frozenset[str] | None, f: dict[str, Any], page
         q = q.where(Ticket.created_at < _local_day_start(f["date_to"] + dt.timedelta(days=1)))
     if f.get("week"):
         q = q.where(TicketTask.week_code == f["week"])
+    if f.get("month"):
+        from .service import _month_ids
+
+        q = q.where(Ticket.id.in_(_month_ids(db, f["month"])))
     ids = list(db.scalars(q))
     tickets, tasks, units, gps = _context(db, ids)
     by_id = {u.id: u for u in units}
@@ -659,6 +798,8 @@ def listing(db: Session, circles: frozenset[str] | None, f: dict[str, Any], page
     # children per AM / FE ticket (for the drill-down)
     kids: dict[tuple[str, int], dict[str, int]] = {}
     for u in units:
+        if u.level in REVIEWERS:
+            continue
         kids.setdefault(("AM", u.ticket_id), {"fe": 0, "frt": 0, "open": 0})[u.level.lower()] += 1
         if u.level == "FRT" and u.parent_id:
             kids.setdefault(("FE", u.parent_id), {"fe": 0, "frt": 0, "open": 0})["frt"] += 1
@@ -670,7 +811,7 @@ def listing(db: Session, circles: frozenset[str] | None, f: dict[str, Any], page
         r["children"] = kids.get((r["level"], r["id"]), {"fe": 0, "frt": 0, "open": 0})
 
     def keep(r: dict[str, Any]) -> bool:
-        if (s := (f.get("search") or "").strip().lower()) and not any(_match(r.get(k), s) for k in ("code", "amCode", "parentCode", "am", "fe", "frt", "gpCode", "gpName")):
+        if (s := (f.get("search") or "").strip().lower()) and not any(_match(r.get(k), s) for k in ("code", "amCode", "parentCode", "am", "fe", "frt", "person", "gpCode", "gpName")):
             return False
         for key, field in (("am", "am"), ("fe", "fe"), ("frt", "frt"), ("circle", "circle")):
             if (v := (f.get(key) or "").strip().lower()) and not _match(r.get(field), v):
@@ -681,12 +822,18 @@ def listing(db: Session, circles: frozenset[str] | None, f: dict[str, Any], page
 
     rows = [r for r in rows if keep(r)]
     counts = {lv: {s: 0 for s in (*STATUSES, "CHANGES_REQUESTED")} | {"total": 0} for lv in LEVELS}
+    # a ticket without an Area Manager (sent FE-wise) is listed, but it is not an AM ticket (as on Admin Tickets)
+    from .service import no_am_ids
+
+    no_am = no_am_ids(db, ids)
     for r in rows:
+        if r["level"] == "AM" and r["ticketId"] in no_am:
+            continue
         c = counts[r["level"]]
         c["total"] += 1
         c[r["status"]] = c.get(r["status"], 0) + 1
     if f.get("level") in LEVELS:
-        rows = [r for r in rows if r["level"] == f["level"]]
+        rows = [r for r in rows if r["level"] == f["level"] and not (r["level"] == "AM" and r["ticketId"] in no_am)]
     if f.get("status"):
         rows = [r for r in rows if r["status"] == f["status"]]
     rows.sort(key=lambda r: (-r["ticketId"], r["code"]))  # newest AM ticket first; its ID prefix keeps FE -> FRT under it

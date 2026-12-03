@@ -153,7 +153,10 @@ function UserTicketList({ tick, onOpen }: { tick: number; onOpen: (id: number) =
   const [chosenWeek, setChosenWeek] = useState<string | null>(null);
   const weeksQ = useApiQuery(`tickets-weeks:mine:${tick}`, () => ticketApi.myWeeks());
   const weeks = weeksQ.data?.weeks ?? [];
-  const week = chosenWeek ?? (weeksQ.data ? (weeks[0]?.id ?? ALL_WEEKS) : weeksQ.error ? ALL_WEEKS : null);
+  // the default: the week of today, else the latest week that has started (a month generated ahead has later weeks too)
+  const today = new Date().toLocaleDateString("en-CA");
+  const current = weeks.find((w) => w.start <= today && today <= w.end) ?? weeks.find((w) => w.start <= today) ?? weeks[0];
+  const week = chosenWeek ?? (weeksQ.data ? (current?.id ?? ALL_WEEKS) : weeksQ.error ? ALL_WEEKS : null);
   const q = { ...listQuery(filters), week: week && week !== ALL_WEEKS ? week : undefined };
   const kpis = useApiQuery(`tickets-kpis:mine:${tick}`, () => ticketApi.getKpis("mine"));
   // COH: Letter Submitted Done / AMC Converted KPIs (with the GP lists) instead of the ticket counts
@@ -203,7 +206,7 @@ function UserTicketList({ tick, onOpen }: { tick: number; onOpen: (id: number) =
                         setFilters((f) => ({ ...f, page: 1 }));
                       }}
                       options={[
-                        ...weeks.map((w, i) => ({ value: w.id, label: `${weekLabel(w.id, w.start, w.end)} · ${w.total} ticket${w.total === 1 ? "" : "s"}${i === 0 ? " · latest" : ""}` })),
+                        ...weeks.map((w, i) => ({ value: w.id, label: `${weekLabel(w.id, w.start, w.end)} · ${w.total} ticket${w.total === 1 ? "" : "s"}${w === current ? " · current" : i === 0 && w.start <= today ? " · latest" : ""}` })),
                         { value: ALL_WEEKS, label: "All weeks" },
                       ]}
                       // one line like the other filters: a long label is cut with "…" instead of wrapping out of the box

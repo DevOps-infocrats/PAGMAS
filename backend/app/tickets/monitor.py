@@ -196,6 +196,7 @@ def _gp_record(rows: list[Row], every: list[Row] | None = None, basis: str | Non
         "feEmail": g.fe_email,
         "categoryAt": iso(cat_at),
         "categoryTicket": cat_row.code if cat_row is not None else None,
+        "_gp": (cat_row or rep).g,
         "_date": (_local_date(cat_at) if cat_at else _local_date(last)) if basis == "category" else (_local_date(when) if done else _local_date(last)),
     }
 
@@ -366,6 +367,19 @@ def fill_owners(db: Session, recs: list[dict[str, Any]]) -> dict[str, int]:
     return out
 
 
+def add_units(db: Session, recs: list[dict[str, Any]]) -> None:
+    """"unit" of each GP: ID of the ticket of the person the GP waits with (the rule of the Ticket Report's Pending list;
+    None = the AM ticket, shown for an achieved GP and for a GP that waits with the Area Manager)."""
+    from .report import _pending
+
+    gps = {x["_gp"].id: x["_gp"] for x in recs}
+    tids = {g.ticket_id for g in gps.values()}
+    pairs = [(k, t) for k, t in db.execute(select(TicketTask, Ticket).join(Ticket, Ticket.id == TicketTask.ticket_id).where(TicketTask.ticket_id.in_(tids)))] if tids else []
+    of = {it["gpId"]: it["unit"] for it in _pending(db, pairs, list(gps.values()), dt.date.today())["items"]}
+    for x in recs:
+        x["unit"] = of.get(x["_gp"].id)
+
+
 def listing(db: Session, f: dict[str, Any], status: str | None, sort: str, desc: bool, page: int, page_size: int, category: str | None = None) -> dict[str, Any]:
     """GPs of one status (Done / Pending) or – with `category` – of one current category (A–E)."""
     if category:
@@ -382,10 +396,11 @@ def listing(db: Session, f: dict[str, Any], status: str | None, sort: str, desc:
     items.sort(key=lambda x: (keys[sort](x), x["gpCode"]), reverse=desc)
     total = len(items)
     part = items[(page - 1) * page_size : page * page_size]
+    add_units(db, part)
     return {
         "status": status,
         "category": category,
-        "items": [{k: v for k, v in x.items() if k != "_date"} for x in part],
+        "items": [{k: v for k, v in x.items() if k not in ("_date", "_gp")} for x in part],
         "total": total,
         "page": page,
         "pageSize": page_size,
@@ -399,7 +414,12 @@ def gp_detail(db: Session, gp_code: str, circles: frozenset[str] | None = None) 
     rows = [r for r in _rows(db, circles) if r.g.gp_code == gp_code]
     if not rows:
         return None
+    from .units import PersonTickets
+
     rec = _gp_record(rows, rows)
+    rec["_gp"] = next(r.g for r in rows if r.g.ticket_id == rec["ticketId"])  # the ticket shown in the detail
+    add_units(db, [rec])
+    units = PersonTickets(db, {r.g.ticket_id for r in rows})
     history = []
     for r in rows:
         if r.g.base_achieved:
@@ -409,10 +429,11 @@ def gp_detail(db: Session, gp_code: str, circles: frozenset[str] | None = None) 
             )
         for ln in r.lines:
             history.append(
-                {"at": iso(ln["at"]), "ticket": r.code, "week": r.week, "by": ln["by"], "achievedToday": ln["achievedToday"], "status": ln["status"], "gpCategory": ln.get("category"), "remark": ln["remark"], "files": ln["files"], "source": "progress"}
+                {"at": iso(ln["at"]), "ticket": r.code, "unit": units.of_submitter(r.g, ln["by"], r.am), "week": r.week, "by": ln["by"], "achievedToday": ln["achievedToday"], "status": ln["status"], "gpCategory": ln.get("category"), "remark": ln["remark"], "files": ln["files"], "source": "progress"}
             )
     history.sort(key=lambda h: _when(dt.datetime.fromisoformat(h["at"]) if h["at"] and "T" in h["at"] else (dt.date.fromisoformat(h["at"]) if h["at"] else None)) or dt.datetime.min.replace(tzinfo=dt.UTC), reverse=True)
     rec.pop("_date", None)
+    rec.pop("_gp", None)
     return rec | {
         "ticketRows": [
             {"ticketId": r.g.ticket_id, "gpId": r.g.id, "ticket": r.code, "ticketStatus": r.ticket_status, "week": r.week, "weekStart": r.week_start.isoformat(), "weekEnd": r.week_end.isoformat(),

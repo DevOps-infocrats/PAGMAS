@@ -1054,8 +1054,9 @@ def _waiting_on(c: NdCase, roles: set[str]) -> bool:
     return (w == MGG and "MGG" in roles) or (w is not None and w in roles)
 
 
-def case_row(c: NdCase, t: Ticket | None, g: TicketTaskGp | None, roles: set[str], iso) -> dict[str, Any]:
+def case_row(c: NdCase, t: Ticket | None, g: TicketTaskGp | None, roles: set[str], iso, units: Any = None) -> dict[str, Any]:
     return {
+        "unit": units.code(g, _pending_with(c)) if units is not None else None,  # ticket of the person it waits with
         "id": c.id, "ref": c.ref, "ticketId": c.ticket_id, "ticketCode": t.code if t else None, "ticketStatus": t.status if t else None,
         "gpId": c.task_gp_id, "gpCode": c.gp_code, "gpName": g.gp_name if g else None, "block": g.block if g else None, "circle": g.circle if g else None, "district": g.district if g else None,
         "fe": c.fe_name, "round": c.round, "status": c.status, "statusLabel": STATUS_LABEL[c.status], "revisit": c.revisit_status, "revisitLabel": REVISIT_LABEL.get(c.revisit_status or ""),
@@ -1110,9 +1111,12 @@ def list_cases(db: Session, user: CurrentUser, status: str | None, q: str | None
     rows, tickets, gps = _list_rows(db, user, status, q, mine, ticket_id, kpi)
     total = len(rows)
     start = (page - 1) * size
+    from .units import PersonTickets
+
+    units = PersonTickets(db, {c.ticket_id for c, _ in rows[start:start + size]})
     return {
         "total": total, "page": page, "size": size,
-        "items": [case_row(c, tickets.get(c.ticket_id), gps.get(c.task_gp_id), r, iso) for c, r in rows[start:start + size]],
+        "items": [case_row(c, tickets.get(c.ticket_id), gps.get(c.task_gp_id), r, iso, units) for c, r in rows[start:start + size]],
     }
 
 
@@ -1186,8 +1190,10 @@ def detail(db: Session, case_id: int, user: CurrentUser) -> dict[str, Any]:
         "actions": [a for a, s in STEPS.items() if a != "WITHDRAW" and open_ and s.role in roles and w in s.frm],
     }
     tracker = _tracker(c, evs)
+    from .units import PersonTickets
+
     return {
-        "case": case_row(c, t, g, roles, iso) | {
+        "case": case_row(c, t, g, roles, iso, PersonTickets(db, {t.id})) | {
             "physicalLabel": PHYSICAL_LABEL.get(c.physical_status), "evidenceLabel": EVIDENCE_LABEL.get(c.evidence_status), "approvalLabel": APPROVAL_LABEL.get(c.approval_status),
             "feEmail": c.fe_email, "createdBy": c.created_by_name, "decidedBy": c.decided_by_name, "decidedAt": iso(c.decided_at), "decisionRemark": c.decision_remark,
         },

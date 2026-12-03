@@ -150,12 +150,31 @@ def circle_view(ctx: Context, circle_id: str, frt_on_portal: int | None = None, 
     for p, v in zip(periods, amc_series):
         if p["kind"] == "month":
             months.append({"label": p["label"][:3], "value": v})
+    # Full months between the last column and the running month (the review stops at the last FINISHED week, so early in a
+    # month the month before would have no column): GPs with an AMC Date up to that month's end.
+    by_label = {m["label"] for m in months}
+    first = ctx.data_as_of.replace(day=1)
+    amc_dates = pd.to_datetime(rows["amc_date"], errors="coerce")
+    missing: list[dict[str, Any]] = []
+    end = first - dt.timedelta(days=1)
+    while f"{end:%b}" not in by_label and len(missing) < 2:
+        missing.append({"label": f"{end:%b}", "value": int((amc_dates <= pd.Timestamp(end)).sum())})
+        end = end.replace(day=1) - dt.timedelta(days=1)
+    if months:
+        months.extend(reversed(missing))
     # the current month: the AMC GPs as of the data date (Circle Overview) – the column of the running month
     months.append({"label": f"{ctx.data_as_of:%b} MTD", "value": d.get("amcGps"), "current": True})
+    # AMC fibre = "Hoto KM" of the GPs under AMC (as the O&M sheet); a file without that column: TOTAL RKM as before
+    amc_rkm = _num(d.get("amcRkm"))
+    if "hoto_km" in rows.columns:
+        hoto_km = pd.to_numeric(rows["hoto_km"], errors="coerce")
+        if hoto_km.notna().any():
+            under_amc = store.week_frame(ctx.week.code).loc[rows.index, "amc"].fillna(False).astype(bool)
+            amc_rkm = round(float(hoto_km[under_amc].sum()), 2)
     amc_s = {
         "gps": d.get("amcGps"), "gpsScope": d.get("revisedExisting"), "pct": _num(d.get("amcPct")),
         "incremental": d.get("incrementalGps"),
-        "rkm": _num(d.get("amcRkm")), "rkmScope": total_rkm, "rkmPct": _pct(_num(d.get("amcRkm")), total_rkm),
+        "rkm": amc_rkm, "rkmScope": total_rkm, "rkmPct": _pct(amc_rkm, total_rkm),
         "months": months,
     }
 
@@ -227,6 +246,15 @@ def circle_view(ctx: Context, circle_id: str, frt_on_portal: int | None = None, 
     }
 
 
+def status_up(store: Store, idx: Any, month: dt.date) -> pd.Series | None:
+    """GPs with any text (OPERATIONAL / DOWN) in the month's status column of the GP sheet – the O&M sheet's one-time-up
+    rule. None when the file has no such column (or it is still empty): then the uptime is counted as before."""
+    if "up_months" not in store.gps.columns:
+        return None
+    flags = store.gps["up_months"].fillna("").astype(str).map(lambda v: str(month.month) in v.split(","))
+    return flags.loc[idx] if flags.any() else None
+
+
 def one_time_up_mtd(store: Store, mask: Any, as_of: dt.date) -> dict[str, Any]:
     """One-time-up GPs month to date: GPs (all GP rows of the scope) with availability > 0 on at least one day from the
     1st up to `as_of`, and the same days of the previous month (daily data). None where the file has no such days."""
@@ -246,7 +274,15 @@ def one_time_up_mtd(store: Store, mask: Any, as_of: dt.date) -> dict[str, Any]:
         return int((daily.loc[g.index, cols].fillna(0) > 0).any(axis=1).sum())
 
     cur, prev = count(first, as_of), count(prev_first, prev_to)
+    by_status, before = status_up(store, g.index, first), status_up(store, g.index, prev_first)
+    if by_status is not None and before is not None:  # as the O&M sheet: this month so far vs the whole last month
+        cur, prev = int(by_status.sum()), int(before.sum())
+        return {
+            "current": cur, "previous": prev, "delta": cur - prev, "currentLabel": f"{as_of:%b} MTD", "previousLabel": f"{prev_first:%b} (full)",
+            "range": f"1–{as_of.day} {as_of:%b}", "previousRange": "full month", "definition": "GPs with a status (OPERATIONAL / DOWN) in the month's column of the GP sheet, as in the O&M sheet.",
+        }
     return {
+        "definition": f"GPs with uptime > 0 on at least one day (1–{as_of.day} {as_of:%b} vs 1–{prev_to.day} {prev_first:%b}).",
         "current": cur, "previous": prev, "delta": (cur - prev) if cur is not None and prev is not None else None,
         "currentLabel": f"{as_of:%b} MTD", "previousLabel": f"{prev_first:%b} MTD",
         "range": f"1–{as_of.day} {as_of:%b}", "previousRange": f"1–{prev_to.day} {prev_first:%b}",
@@ -295,10 +331,20 @@ def one_time_up_table(store: Store, mask: Any, as_of: dt.date, week_code: str) -
     amc = store.week_frame(week_code).loc[g.index, "amc"].fillna(False).astype(bool)
     values.update(prev=int(prev.sum()) if prev is not None else None, cur=int(now.sum()) if now is not None else None,
                   amc=int((now & amc).sum()) if now is not None else None, nonAmc=int((now & ~amc).sum()) if now is not None else None)
+    by_status, before = status_up(store, g.index, first), status_up(store, g.index, prev_first)
+    full = by_status is not None and before is not None
+    if full:  # every month by its status column (a month without one keeps its uptime count)
+        for m in shown:
+            flags = status_up(store, g.index, dt.date.fromisoformat(f"{m}-01")) if (first - dt.date.fromisoformat(f"{m}-01")).days < 360 else None
+            if flags is not None:
+                values[str(m)] = int(flags.sum())
+        values.update(prev=int(before.sum()), cur=int(by_status.sum()), amc=int((by_status & amc).sum()), nonAmc=int((by_status & ~amc).sum()))
     cols = [{"key": str(m), "label": dt.date.fromisoformat(f"{m}-01").strftime("%b-%y") + (" base" if i == 0 else "")} for i, m in enumerate(shown)]
-    cols += [{"key": "prev", "label": f"{prev_first:%b} MTD"}, {"key": "cur", "label": f"{as_of:%b} MTD", "current": True},
+    cols += [{"key": "prev", "label": f"{prev_first:%b-%y}" if full else f"{prev_first:%b} MTD"}, {"key": "cur", "label": f"{as_of:%b} MTD", "current": True},
              {"key": "amc", "label": "AMC"}, {"key": "nonAmc", "label": "Non-AMC"}]
     note = f"{prev_first:%b} MTD = 1–{prev_to.day} {prev_first:%b}, {as_of:%b} MTD = 1–{as_of.day} {as_of:%b} (same days) · AMC / Non-AMC = split of {as_of:%b} MTD"
+    if full:
+        note = f"GPs with a status in the month's column (as in the O&M sheet) · {prev_first:%b} = full month · AMC / Non-AMC = split of {as_of:%b} MTD"
     return {"columns": cols, "values": values, "note": note}
 
 

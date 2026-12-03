@@ -85,7 +85,10 @@ function CohGpList({ kind, rows }: { kind: Kind; rows: CohGpRow[] }) {
             {rows.map((r, i) => (
               <tr key={`${r.ticketId}:${r.gpCode}`} className="border-b border-border/60 last:border-0">
                 <td className="px-3 py-1.5 text-muted-foreground">{i + 1}</td>
-                <td className="whitespace-nowrap px-3 py-1.5">{r.ticket}</td>
+                <td className="whitespace-nowrap px-3 py-1.5">
+                  {r.unit ?? r.ticket}
+                  {r.unit && <span className="block text-[0.6875rem] font-normal text-muted-foreground">AM: {r.ticket}</span>}
+                </td>
                 <td className="px-3 py-1.5 font-semibold">{r.gpCode}</td>
                 <td className="min-w-[10rem] px-3 py-1.5">{r.gpName}</td>
                 <td className="px-3 py-1.5 text-muted-foreground">{r.block ?? "—"}</td>

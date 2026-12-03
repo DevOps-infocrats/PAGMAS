@@ -391,6 +391,9 @@ class Gp(Base):
     olt_location: Mapped[str | None] = mapped_column(String(160), nullable=True)
     bbnl_km: Mapped[float | None] = mapped_column(Float, nullable=True)
     bsnl_km: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # months (numbers, "4,5,12") whose status column (April … Dec of the GP sheet) has any text: OPERATIONAL / DOWN
+    up_months: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    hoto_km: Mapped[float | None] = mapped_column(Float, nullable=True)  # "Hoto KM" of the GP sheet
     total_rkm: Mapped[float | None] = mapped_column(Float, nullable=True)  # blank in the file = not reported
     hoto_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     lms_amc_date: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -416,6 +419,7 @@ class GpAmcPlan(Base):
     letter_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     # "Approval Status" of the letter: Letter to be submit / Pending by IE / Rejected BY IE / Approved By IE / Approved By BSNL
     approval_status: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    plan_week: Mapped[str | None] = mapped_column(String(20), nullable=True)  # "Week" of the sheet, e.g. WK-50 (tickets)
 
 
 class GpAvailability(Base):
@@ -532,6 +536,24 @@ class PeriodHistory(Base):
     data_as_of: Mapped[date] = mapped_column(Date)  # data date of the file the values come from
     source_file: Mapped[str] = mapped_column(String(255))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AmcMonthClose(Base):
+    """AMC Conversion month close (app.analytics.amc_plan.close_months): the month-wise Target / GP Ready / GP Achieved
+    of one state, frozen once a file with data at least `amc_month_close_grace_days` after the month end is loaded.
+    Written once, never updated by later uploads; the month-wise table shows these values for a closed month.
+    Not tied to a dataset, so pruning old datasets never removes it."""
+
+    __tablename__ = "amc_month_close"
+
+    month: Mapped[str] = mapped_column(String(7), primary_key=True)  # "2026-10"
+    circle: Mapped[str] = mapped_column(String(80), primary_key=True)  # upper-case state name as in the GP sheet
+    target: Mapped[int] = mapped_column(Integer)
+    ready: Mapped[int] = mapped_column(Integer)
+    achieved: Mapped[int] = mapped_column(Integer)  # GP Achieved (AMC Date)
+    data_as_of: Mapped[date] = mapped_column(Date)  # data date of the file the values come from
+    source_file: Mapped[str] = mapped_column(String(255))
+    frozen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 # ---------------------------------------------------------------- Ticket Management
@@ -740,6 +762,37 @@ class TicketTaskGp(Base):
     # PENDING_FE = the FRT submitted, the FE checks it · RETURNED_FRT = the FE sent it back to the FRT · FE_VERIFIED =
     # the FE checked it and sent it to the Area Manager (the review chain above starts from there)
     frt_stage: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+
+class TicketMonth(Base):
+    """A GP-wise ticket generated for a whole month (app.tickets.period) – the tickets app.tickets.plan_changes works on."""
+
+    __tablename__ = "ticket_months"
+
+    ticket_id: Mapped[int] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True)
+    month: Mapped[str] = mapped_column(String(7), index=True)
+
+
+class TicketPlanChange(Base):
+    """One approved plan change of a whole-month ticket (app.tickets.plan_changes): who, when, what. Never edited.
+    action: ADDED | MOVED | DATE | CANCELLED | KEPT. `snapshot` = the full GP row that was taken off a ticket (JSON)."""
+
+    __tablename__ = "ticket_plan_changes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    month: Mapped[str] = mapped_column(String(7), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actor_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor_name: Mapped[str] = mapped_column(String(120))
+    action: Mapped[str] = mapped_column(String(12))
+    gp_code: Mapped[str] = mapped_column(String(40))
+    gp_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    from_ticket_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    to_ticket_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    old_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    new_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    unit_code: Mapped[str | None] = mapped_column(String(40), nullable=True)  # its FRT ticket ID on the old ticket
+    snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class TicketGpReview(Base):

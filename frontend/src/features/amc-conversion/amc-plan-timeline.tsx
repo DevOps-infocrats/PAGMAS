@@ -141,8 +141,9 @@ function PlanChart({ r, view, loading, toggle }: { r: AmcPlanTimeline | undefine
         barMaxWidth: 30,
         categories: periods.map((p) => (view === "weekly" ? `${p.label} (${shortDate(p.start)})` : p.label)),
         series: [
-          { name: "Target (Planned Date)", data: row?.cells.map((c) => c.target) ?? [], color: t.series[0] },
-          { name: "GP Ready (Ach Date)", data: row?.cells.map((c) => c.ready) ?? [], color: t.series[1] },
+          // a month before the target concept (amcOnly) has only the GP Achieved bar
+          { name: "Target (Planned Date)", data: row?.cells.map((c) => (c.amcOnly ? null : c.target)) ?? [], color: t.series[0] },
+          { name: "GP Ready (Ach Date)", data: row?.cells.map((c) => (c.amcOnly ? null : c.ready)) ?? [], color: t.series[1] },
           { name: "GP Achieved (AMC Date)", data: row?.cells.map((c) => c.converted) ?? [], color: t.good },
         ],
       }),
@@ -215,20 +216,48 @@ function GapValue({ v }: { v: number | null }) {
   return <span className={cn("font-semibold", v > 0 ? "text-critical-text" : "text-good-text")}>{v < 0 ? `+${formatCount(-v)}` : formatCount(v)}</span>;
 }
 
+/**
+ * Closed month: what changed in the master data after the month was frozen (current file − frozen figure). The frozen
+ * figure stays; this small note only shows the difference so nothing is hidden. Nothing is shown when there is none.
+ */
+function LateNote({ diff, frozen }: { diff: number | undefined; frozen: number | null }) {
+  if (!diff || frozen == null) return null;
+  const now = frozen + diff;
+  const n = Math.abs(diff);
+  return (
+    <span
+      className="block whitespace-nowrap text-[0.625rem] font-medium text-warning-text"
+      title={`Month closed with ${formatCount(frozen)}. The current file has ${formatCount(now)} (${formatCount(n)} GP${n === 1 ? "" : "s"} ${diff > 0 ? "added" : "removed"} after the close). The frozen figure is not changed.`}
+    >
+      Late update {diff > 0 ? "+" : "−"}
+      {formatCount(n)}
+    </span>
+  );
+}
+
 function measureCells(c: AmcPlanCell, p: AmcPlanPeriod, compact: boolean, sourceTag: boolean, picked: boolean) {
   const pad = compact ? "px-1 text-[0.75rem]" : "px-2.5";
   return MEASURES.map((m, j) => (
     <Td key={`${p.id}-${m.key}`} group={j === 0} current={p.current} className={cn(pad, m.key === "t" && "font-semibold", m.key === "a" && "font-semibold text-good-text", picked && PICKED)}>
       {m.key === "t" ? (
-        <span className="inline-flex items-center justify-end gap-1">
-          {formatCount(c.target)}
-          {sourceTag && c.target > 0 && c.targetSource !== "excel" && <SourceTag source={c.targetSource} />}
-          {sourceTag && c.planTarget != null && <PlanRef v={c.planTarget} />}
-        </span>
+        <>
+          <span className="inline-flex items-center justify-end gap-1">
+            {formatCount(c.target)}
+            {sourceTag && c.target > 0 && c.targetSource !== "excel" && <SourceTag source={c.targetSource} />}
+            {sourceTag && c.planTarget != null && <PlanRef v={c.planTarget} />}
+          </span>
+          <LateNote diff={c.late?.target} frozen={c.target} />
+        </>
       ) : m.key === "r" ? (
-        dash(c.ready)
+        <>
+          {dash(c.ready)}
+          <LateNote diff={c.late?.ready} frozen={c.ready} />
+        </>
       ) : m.key === "a" ? (
-        dash(c.converted)
+        <>
+          {dash(c.converted)}
+          <LateNote diff={c.late?.achieved} frozen={c.converted} />
+        </>
       ) : (
         <GapValue v={c.gap} />
       )}
@@ -334,9 +363,20 @@ function MonthlyPlanTable({ periods, table, asOf, toggle }: { periods: AmcPlanPe
   const started = idx.filter(({ p }) => p.status !== "not started");
   const upcoming = idx.filter(({ p }) => p.status === "not started");
   const withPlan = idx.some(({ i }) => table.total.cells[i]?.planTarget != null);
+  // a month before the target concept (Sep 2026): one column, GP Achieved (AMC Date of the Incremental GPs)
+  const amcOnly = (i: number) => table.total.cells[i]?.amcOnly === true;
 
   const row = (cells: AmcPlanCell[]) => [
-    ...started.flatMap(({ p, i }) => measureCells(cells[i], p, false, true, picked === p.id)),
+    ...started.flatMap(({ p, i }) =>
+      amcOnly(i)
+        ? [
+            <Td key={`${p.id}-a`} group current={p.current} className={cn("px-2.5 font-semibold text-good-text", picked === p.id && PICKED)}>
+              {dash(cells[i].converted)}
+              <LateNote diff={cells[i].late?.achieved} frozen={cells[i].converted} />
+            </Td>,
+          ]
+        : measureCells(cells[i], p, false, true, picked === p.id),
+    ),
     ...upcoming.map(({ p, i }, j) => (
       <Td key={`${p.id}-t`} group={j === 0} className={cn(picked === p.id && PICKED)}>
         {formatCount(cells[i].target)}
@@ -355,10 +395,12 @@ function MonthlyPlanTable({ periods, table, asOf, toggle }: { periods: AmcPlanPe
               <Th first rowSpan={2} className="border-b border-border">
                 State
               </Th>
-              {started.map(({ p }) => (
+              {started.map(({ p, i }) => {
+                const closed = table.total.cells[i]?.closed === true;
+                return (
                 <Th
                   key={p.id}
-                  colSpan={MEASURES.length}
+                  colSpan={amcOnly(i) ? 1 : MEASURES.length}
                   center
                   group
                   current={p.current}
@@ -367,10 +409,16 @@ function MonthlyPlanTable({ periods, table, asOf, toggle }: { periods: AmcPlanPe
                 >
                   <PickButton id={p.id} picked={picked === p.id} onPick={pick} label={p.label}>
                     {p.label}
-                    <span className="block text-[0.625rem] font-normal normal-case tracking-normal text-subtle-foreground">{p.current ? "current month" : p.status}</span>
+                    <span
+                      className="block text-[0.625rem] font-normal normal-case tracking-normal text-subtle-foreground"
+                      title={closed ? "Month closed: these figures are frozen – a later file does not change them" : undefined}
+                    >
+                      {p.current ? "current month" : closed ? "final · frozen" : p.status}
+                    </span>
                   </PickButton>
                 </Th>
-              ))}
+                );
+              })}
               {upcoming.length > 0 && (
                 <Th colSpan={upcoming.length} center group>
                   Upcoming months – target
@@ -379,8 +427,12 @@ function MonthlyPlanTable({ periods, table, asOf, toggle }: { periods: AmcPlanPe
               )}
             </tr>
             <tr className={HEAD_ROW}>
-              {started.flatMap(({ p }) =>
-                MEASURES.map((m, j) => (
+              {started.flatMap(({ p, i }) =>
+                amcOnly(i) ? [
+                  <Th key={`${p.id}a`} group current={p.current} title="GP Achieved – Incremental GPs whose AMC Date falls in the month" className={cn(picked === p.id && PICKED)}>
+                    GP Achieved
+                  </Th>,
+                ] : MEASURES.map((m, j) => (
                   <Th key={`${p.id}${m.key}`} group={j === 0} current={p.current} title={m.title} className={cn(picked === p.id && PICKED)}>
                     {m.key === "r" ? "GP Ready" : m.key === "a" ? "GP Achieved" : m.head}
                   </Th>

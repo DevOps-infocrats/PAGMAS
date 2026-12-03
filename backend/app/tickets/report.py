@@ -59,11 +59,17 @@ def _weeks(db: Session, allowed: frozenset[str] | None = None) -> list[dict[str,
     rows = db.execute(
         select(TicketTask.week_code, TicketTask.week_start, TicketTask.week_end, Ticket.id, TicketTask.circle).join(Ticket, Ticket.id == TicketTask.ticket_id).where(Ticket.deleted_at.is_(None))
     ).all()
-    by: dict[tuple[str, dt.date, dt.date], int] = defaultdict(int)
-    for code, start, end, _tid, circle in rows:
-        if _circle_ok(circle, allowed):
-            by[(code, start, end)] += 1
-    return [{"code": c, "start": s.isoformat(), "end": e.isoformat(), "tickets": n} for (c, s, e), n in sorted(by.items(), key=lambda kv: kv[0][1], reverse=True)]
+    by: dict[str, list[list[Any]]] = defaultdict(list)  # week -> [start, end, tickets]; another year = another entry
+    for code, start, end, _tid, circle in sorted(rows, key=lambda r: r[1]):
+        if not _circle_ok(circle, allowed):
+            continue
+        last = by[code][-1] if by[code] else None
+        if last is not None and (start - last[1]).days <= 90:
+            last[1], last[2] = max(last[1], end), last[2] + 1
+        else:
+            by[code].append([start, end, 1])
+    flat = [(c, s, e, n) for c, xs in by.items() for s, e, n in xs]
+    return [{"code": c, "start": s.isoformat(), "end": e.isoformat(), "tickets": n} for c, s, e, n in sorted(flat, key=lambda x: x[1], reverse=True)]
 
 
 def _pick_week(weeks: list[dict[str, Any]], code: str | None) -> dict[str, Any] | None:
@@ -85,8 +91,8 @@ def _circle_ok(value: str | None, allowed: frozenset[str] | None) -> bool:
 EXTEND_MAX_DAYS = 28  # the Excel: the days after the week end it covers at most
 
 
-def build(db: Session, week: str | None = None, circle: str | None = None, allowed: frozenset[str] | None = None, extend: bool = False, with_ids: bool = False) -> dict[str, Any]:
-    """The report of a ticket week; `circle`: one circle; `allowed`: only these circles (a non-admin's areas).
+def build(db: Session, week: str | None = None, circle: str | None = None, allowed: frozenset[str] | None = None, extend: bool = False, with_ids: bool = False, month: str | None = None) -> dict[str, Any]:
+    """The report of a ticket week (`month`: of all tickets of that month, on the days of the month); `circle`: one circle; `allowed`: only these circles (a non-admin's areas).
     `extend` (the Excel): the days run from the first ticket's generation (or the week start) to today (at most
     EXTEND_MAX_DAYS after the week end) – work done after the week on its tickets counts too. The page: the 7 week days."""
 
@@ -96,14 +102,22 @@ def build(db: Session, week: str | None = None, circle: str | None = None, allow
     limited = bool(circle) or allowed is not None
     weeks = _weeks(db, allowed)
     w = _pick_week(weeks, week)
+    from .period import bounds, label, ticket_months
+
+    of_month = ticket_months(db)
+    visible = {tid for tid, c in db.execute(select(TicketTask.ticket_id, TicketTask.circle)) if _circle_ok(c, allowed)}
+    months = [{"id": m, "label": label(m), "tickets": sum(1 for t, x in of_month.items() if x == m and t in visible)} for m in sorted({x for t, x in of_month.items() if t in visible}, reverse=True)]
+    if month:
+        a, b = bounds(month)
+        w = {"code": label(month), "start": a.isoformat(), "end": b.isoformat(), "tickets": sum(m["tickets"] for m in months if m["id"] == month)} if any(m["id"] == month for m in months) else None
     if w is None:
-        return {"week": None, "weeks": weeks, "circles": [], "cards": None, "roles": [], "days": [], "people": [], "completed": [], "trend": [], "returns": {"items": [], "top": []}, "amAchievement": []}
+        return {"week": None, "weeks": weeks, "months": months, "month": month, "circles": [], "cards": None, "roles": [], "days": [], "people": [], "completed": [], "trend": [], "returns": {"items": [], "top": []}, "amAchievement": []}
     start, end = dt.date.fromisoformat(w["start"]), dt.date.fromisoformat(w["end"])
     days = [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
     today = _local_date(dt.datetime.now(dt.UTC))
 
     # ---------------------------------------------------------------- the week's tickets (generated)
-    week_tasks = [(k, t) for k, t in db.execute(select(TicketTask, Ticket).join(Ticket, Ticket.id == TicketTask.ticket_id).where(Ticket.deleted_at.is_(None), TicketTask.week_code == w["code"]))]
+    week_tasks = [(k, t) for k, t in db.execute(select(TicketTask, Ticket).join(Ticket, Ticket.id == TicketTask.ticket_id).where(Ticket.deleted_at.is_(None), *(() if month else (TicketTask.week_code == w["code"],)))) if not month or of_month.get(t.id) == month]
     circles = sorted({k.circle for k, _t in week_tasks if k.circle and _circle_ok(k.circle, allowed)})
     if limited:
         week_tasks = [(k, t) for k, t in week_tasks if keep(k.circle)]
@@ -270,9 +284,13 @@ def build(db: Session, week: str | None = None, circle: str | None = None, allow
         completed = [c for c in completed if keep(circ.get(c["ticketId"]))]
     gp_rows = {g.id: g for g in db.scalars(select(TicketTaskGp).where(TicketTaskGp.id.in_({c["gpId"] for c in completed})))} if completed else {}
     completed.sort(key=lambda c: c["at"], reverse=True)
+    from .units import PersonTickets
+
+    done_units = PersonTickets(db, {c["ticketId"] for c in completed[:MAX_COMPLETED]})
     completed_out = [
         {"gpId": c["gpId"], "gpCode": gp_rows[c["gpId"]].gp_code if c["gpId"] in gp_rows else None, "gpName": gp_rows[c["gpId"]].gp_name if c["gpId"] in gp_rows else None,
-         "block": gp_rows[c["gpId"]].block if c["gpId"] in gp_rows else None, "ticketId": c["ticketId"], "ticket": c["ticket"], "what": c["what"], "by": c["by"], "byRole": c["byRole"],
+         "block": gp_rows[c["gpId"]].block if c["gpId"] in gp_rows else None, "ticketId": c["ticketId"], "ticket": c["ticket"],
+         "unit": done_units.code(gp_rows.get(c["gpId"]), c["byRole"], c["by"]), "what": c["what"], "by": c["by"], "byRole": c["byRole"],
          "at": _utc(c["at"]).isoformat() if c["at"] else None}
         for c in completed[:MAX_COMPLETED]
     ]
@@ -459,6 +477,7 @@ def build(db: Session, week: str | None = None, circle: str | None = None, allow
     gp_by_id = {g.id: g for g in gps}
     tickets_by_id = {t.id: t for _k, t in week_tasks}
     ret_items = []
+    ret_units = PersonTickets(db, {x.ticket_id for x in return_rows})
     for x in return_rows:
         g, k, t = gp_by_id.get(x.task_gp_id), task_of.get(x.ticket_id), tickets_by_id.get(x.ticket_id)
         if g is None or t is None:
@@ -473,7 +492,7 @@ def build(db: Session, week: str | None = None, circle: str | None = None, allow
             to, to_role = (k.am_name if k is not None else None) or "AM", "AM"
         ret_items.append({
             "at": _utc(x.at).isoformat(), "gpId": g.id, "gpCode": g.gp_code, "gpName": g.gp_name, "block": g.block, "ticketId": t.id, "ticket": t.code,
-            "by": x.actor_name, "byRole": x.role, "to": to, "toRole": to_role, "frtCode": g.frt_code if to_role == "FRT" else None, "remark": x.remark,
+            "unit": ret_units.code(g, to_role), "by": x.actor_name, "byRole": x.role, "to": to, "toRole": to_role, "frtCode": g.frt_code if to_role == "FRT" else None, "remark": x.remark,
         })
     ret_items.sort(key=lambda r: r["at"], reverse=True)
     ret_top: dict[tuple[str, str], int] = defaultdict(int)
@@ -523,12 +542,26 @@ def build(db: Session, week: str | None = None, circle: str | None = None, allow
         by_code[g.gp_code or f"#{g.id}"].append(g)
     cards["gpsUnique"] = len(by_code)
     cards["doneUnique"] = sum(1 for rows_ in by_code.values() if any(cumulative(g) >= g.target for g in rows_))
+    # cards: achieved by work on the ticket / AMC already done in the Excel when the ticket was made (each GP once)
+    excel = {c for c, rows_ in by_code.items() if any(g.base_achieved >= g.target for g in rows_)}
+    cards["doneOnTicket"] = cards["doneUnique"] - len(excel)
+    cards["amcExcel"] = len(excel)
+    cards["amcByCoh"] = sum(1 for c, rows_ in by_code.items() if c not in excel and any(g.review == "AMC_CONVERTED" for g in rows_))
     cards["gpsOnTwoTickets"] = sum(1 for rows_ in by_code.values() if len({g.ticket_id for g in rows_}) > 1)
     # after the week (the page shows the 7 week days): the daily work done AFTER the week on this week's tickets
+    # the tickets generated per level, as on Admin Tickets: AM tickets with an Area Manager, FE tickets, FRT tickets
+    from .units import level_counts
+
+    lv = level_counts(db, tids)
+    for row in role_rows:
+        if row["role"] in lv:
+            row["generated"] = lv[row["role"]]["total"]
+        elif row["role"] == "AM":
+            row["generated"] = row["tickets"]
     if not extend and tids and today > week_end:
-        _after_week(db, week, circle, allowed, week_end, people_out, role_rows, cards)
+        _after_week(db, week, circle, allowed, week_end, people_out, role_rows, cards, month)
     return {
-        "week": w, "weeks": weeks, "circles": circles, "circle": circle, "today": today.isoformat(), "cards": cards, "roles": role_rows,
+        "week": w, "weeks": weeks, "months": months, "month": month, "circles": circles, "circle": circle, "today": today.isoformat(), "cards": cards, "roles": role_rows,
         "returns": {"items": ret_items, "top": [{"role": r, "name": n, "count": c} for (r, n), c in sorted(ret_top.items(), key=lambda kv: (-kv[1], kv[0][1].lower()))]},
         "amAchievement": am_rows,
         "days": [{"date": d.isoformat(), "future": d > today} for d in days], "people": people_out, "completed": completed_out,
@@ -538,11 +571,11 @@ def build(db: Session, week: str | None = None, circle: str | None = None, allow
 
 
 def _after_week(db: Session, week: str | None, circle: str | None, allowed: frozenset[str] | None, week_end: dt.date,
-                people_out: list[dict[str, Any]], role_rows: list[dict[str, Any]], cards: dict[str, Any]) -> None:
+                people_out: list[dict[str, Any]], role_rows: list[dict[str, Any]], cards: dict[str, Any], month: str | None = None) -> None:
     """The page keeps the 7 week days; the work done after the week on THIS week's tickets is added as totals: per
     person "afterWeek" (submissions, GPs, days), per role and in the cards "submissionsAfterWeek". Same counting rules
     as the days of the week (the Excel's extended build, app.tickets.report.build(extend=True))."""
-    ext = build(db, week, circle, allowed, extend=True)
+    ext = build(db, week, circle, allowed, extend=True, month=month)
     key = lambda p: (p["role"], p["name"], p.get("email"), tuple(p.get("frtCodes") or ()))  # noqa: E731
     after: dict[tuple, dict[str, int]] = {}
     for p in ext.get("people", []):
@@ -586,6 +619,7 @@ def _pending(db: Session, week_tasks: list[tuple[TicketTask, Ticket]], gps: list
     from . import nondoable as nd
     from .review import stage_label, stage_of
     from .task import fe_owner_keys, frt_owner_codes
+    from .units import PersonTickets
 
     empty = {"buckets": [{"key": k, "label": lbl, "count": 0, "overdue": 0} for k, lbl in PENDING_BUCKETS], "items": [], "overdueDays": OVERDUE_DAYS}
     if not gps:
@@ -619,6 +653,9 @@ def _pending(db: Session, week_tasks: list[tuple[TicketTask, Ticket]], gps: list
             frt_who[r.ticket_id][frt_norm(r.frt_code)].append(r.name)
     fe_keys = {tid: fe_owner_keys(db, t) for tid, (_k, t) in tickets.items()}
     frt_codes = {tid: frt_owner_codes(db, t) for tid, (_k, t) in tickets.items()}
+
+    # the FE / FRT / SME / COH tickets: the ID of the one the GP waits with ("unit")
+    units = PersonTickets(db, tickets)
 
     items = []
     for g in gps:
@@ -676,7 +713,7 @@ def _pending(db: Session, week_tasks: list[tuple[TicketTask, Ticket]], gps: list
         days = max(0, (today - (_local_date(since) or today)).days)
         items.append({
             "gpId": g.id, "gpCode": g.gp_code, "gpName": g.gp_name, "block": g.block, "ticketId": t.id, "ticket": t.code, "bucket": bucket, "stage": label,
-            "who": who, "whoRole": who_role, "since": since.isoformat() if since else None, "days": days,
+            "unit": units.code(g, who_role), "who": who, "whoRole": who_role, "since": since.isoformat() if since else None, "days": days,
             "why": _why(bucket, who_role, code, code in frt_codes[g.ticket_id] if code else False, g.fe_name),
         })
     counts = defaultdict(int)
@@ -740,9 +777,12 @@ def _review_steps(db: Session, tids: list[int], actions: tuple[str, ...], lo: dt
         .join(TicketTaskGp, TicketTaskGp.id == TicketGpReview.task_gp_id)
         .where(TicketGpReview.ticket_id.in_(tids), TicketGpReview.action.in_(actions), TicketGpReview.at >= lo, TicketGpReview.at < hi)
     )
+    from .units import PersonTickets
+
+    units = PersonTickets(db, tids)
     out = [
         {"at": _utc(x.at).isoformat(), "action": labels.get(x.action, x.action), "by": x.actor_name, "gpCode": g.gp_code, "gpName": g.gp_name,
-         "block": g.block, "ticketId": t.id, "ticket": t.code, "remark": x.remark}
+         "block": g.block, "ticketId": t.id, "ticket": t.code, "unit": units.code(g, x.role, x.actor_name), "remark": x.remark}
         for x, t, g in db.execute(q)
         if start <= (_local_date(x.at) or start) <= end
     ]

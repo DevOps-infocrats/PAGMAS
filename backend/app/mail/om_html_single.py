@@ -96,7 +96,7 @@ def _s2(v: dict[str, Any], c: str, lt: str) -> str:
         _tile("AMC conversion", oa.pct(a["pct"]), "of active GPs", c, a["pct"], lt),
         _tile("AMC GPs", _of(a["gps"], a["gpsScope"]), f"{oa.pct(a['pct'])} of revised", c),
         _tile("Scope Fibre (RKM)", oa.n(a["rkmScope"]), "route km in scope", c),
-        _tile("AMC Fibre (RKM)", oa.n(a["rkm"]), f"{oa.pct(a['rkmPct'])} of scope", c),
+        _tile("AMC Fibre (RKM)", oa.n(a["rkm"]), "", c),
     ]) + oa._sub("AMC GPs – month-wise") + oa._columns(a["months"], c, lt, height=44)
 
 
@@ -159,7 +159,7 @@ def render_html(v: dict[str, Any], gen: str, inline_logo: bool = False) -> str:
     s5 = oa._section(5, "Field Force", "FRT deployment", _s5(v, c))
     s6 = oa._section("r", "Remarks & Open Points", f"As updated for {oa._e(v['circle'])}", _s6(v, c))
     defs = [
-        f"<b>One-time up</b> – GPs with uptime &gt; 0 on at least one day ({oa._e(o['range'])} vs {oa._e(o['previousRange'])}).",
+        f"<b>One-time up</b> – {oa._e(o['definition'])}",
         "<b>Penalty blocks</b> – blocks whose mean AMC uptime is below 90%; GPs &lt;90% are counted inside these blocks.",
         "<b>WTD</b> – week to date: the week is still running and the figures update with every upload.",
     ]
